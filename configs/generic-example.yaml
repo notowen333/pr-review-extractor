@@ -24,6 +24,16 @@ weighting:
   min_prose_words: 8
   recency_half_life_days: 540
 
+decider:
+  enabled: false
+  mode: hybrid
+  region: us-west-2
+  endpoint_name: null
+  ephemeral: true
+  jumpstart_model_id: strands-decider-E4B-gemma4-v2
+  instance_type: ml.g6e.xlarge
+  sagemaker_execution_role_arn: null
+
 memory:
   memory_name: repo_pr_review_knowledge
   region: us-west-2

@@ -53,6 +53,11 @@ def _format_assistant_context(unit: ScoredReviewUnit) -> str:
 
 def _format_maintainer_feedback(unit: ScoredReviewUnit) -> str:
     """Format trusted maintainer hand-written review feedback as USER turn with weight annotations."""
+    category_tag = (
+        f" DECIDER_CATEGORY={unit.decider_assessment.knowledge_category}"
+        if unit.decider_assessment is not None
+        else ""
+    )
     header = (
         f"[REVIEW_METADATA "
         f"REPO={unit.repo} "
@@ -65,7 +70,7 @@ def _format_maintainer_feedback(unit: ScoredReviewUnit) -> str:
         f"REVIEW_STATE={unit.review_state} "
         f"KIND={unit.kind} "
         f"CODEOWNER_MATCH={str(unit.codeowner_match).lower()} "
-        f"RESOLVED={str(unit.is_resolved).lower()}]"
+        f"RESOLVED={str(unit.is_resolved).lower()}{category_tag}]"
     )
     return f"{header}\n{unit.primary_body}"
 

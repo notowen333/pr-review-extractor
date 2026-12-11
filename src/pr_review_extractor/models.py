@@ -171,6 +171,22 @@ class HandwrittenAssessment(BaseModel):
     reasons: list[str] = Field(default_factory=list)
 
 
+class DeciderAssessment(BaseModel):
+    """Structured Stage-2 classification output from Strands Decider v2 on SageMaker."""
+
+    keep: bool
+    generalizable_prob: float = Field(ge=0.0, le=1.0)
+    handwritten_prob: float = Field(ge=0.0, le=1.0)
+    substance_score: float = Field(ge=0.0, le=1.0)
+    combined_decider_score: float = Field(ge=0.0, le=1.0)
+    knowledge_category: str = "ephemeral_noise"
+    category_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    substance_level: str = "no_value"
+    model: str = ""
+    latency_ms: float | None = None
+    rejection_reason: str | None = None
+
+
 class ThreadTurn(BaseModel):
     """One turn in a curated review discussion."""
 
@@ -208,6 +224,7 @@ class ScoredReviewUnit(BaseModel):
     primary_body: str
     turns: list[ThreadTurn] = Field(default_factory=list)
     handwritten_assessment: HandwrittenAssessment
+    decider_assessment: DeciderAssessment | None = None
     weight_factors: dict[str, float] = Field(default_factory=dict)
     url: str = ""
 

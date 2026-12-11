@@ -201,6 +201,45 @@ class IngestionConfig(BaseModel):
     rate_limit_delay_seconds: float = Field(default=0.2, ge=0.0, le=30.0)
 
 
+class DeciderConfig(BaseModel):
+    """Configuration for optional Stage-2 Strands Decider v2 classification on SageMaker."""
+
+    enabled: bool = False
+    mode: Literal["decider", "hybrid"] = Field(
+        default="hybrid",
+        description="'decider' uses calibrated Decider scores directly; 'hybrid' blends Decider (0.75) + heuristics (0.25).",
+    )
+    region: str = "us-west-2"
+    endpoint_name: str | None = Field(
+        default=None,
+        description="Existing SageMaker endpoint name. If null and ephemeral=True, one is created and deleted automatically.",
+    )
+    ephemeral: bool = Field(
+        default=False,
+        description="When True (and endpoint_name is null), deploy a temporary JumpStart endpoint for scoring and delete it on exit.",
+    )
+    jumpstart_model_id: str = Field(
+        default="strands-decider-E4B-gemma4-v2",
+        description="SageMaker JumpStart model ID for ephemeral deployment.",
+    )
+    jumpstart_model_version: str = "*"
+    instance_type: str = "ml.g6e.xlarge"
+    sagemaker_execution_role_arn: str | None = Field(
+        default=None,
+        description="IAM role ARN passed to JumpStartModel when ephemeral=True.",
+    )
+    accept_eula: bool = True
+    endpoint_name_prefix: str = "pr-review-decider"
+    min_generalizable_prob: float = Field(default=0.50, ge=0.0, le=1.0)
+    min_handwritten_prob: float = Field(default=0.45, ge=0.0, le=1.0)
+    noise_reject_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
+    max_concurrency: int = Field(default=8, ge=1, le=64)
+    cache_path: str | None = Field(
+        default=None,
+        description="Optional JSON cache for Decider results so threshold tuning doesn't re-invoke SageMaker.",
+    )
+
+
 class ExtractorConfig(BaseModel):
     """Top-level configuration for a repository extraction & AgentCore Memory setup."""
 
@@ -208,6 +247,7 @@ class ExtractorConfig(BaseModel):
     scrape: ScrapeConfig = Field(default_factory=ScrapeConfig)
     trust: TrustConfig = Field(default_factory=TrustConfig)
     weighting: WeightingConfig = Field(default_factory=WeightingConfig)
+    decider: DeciderConfig = Field(default_factory=DeciderConfig)
     memory: AgentCoreMemoryConfig = Field(default_factory=AgentCoreMemoryConfig)
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
 

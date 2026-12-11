@@ -5,17 +5,23 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from pr_review_extractor.codeowners import owners_for_path
 from pr_review_extractor.config import ExtractorConfig, WeightingConfig
+from pr_review_extractor.decider import StrandsDeciderClient, format_decider_state
 from pr_review_extractor.models import (
+    DeciderAssessment,
     HandwrittenAssessment,
     RawPullRequest,
+    ReviewUnitKind,
     ScoredReviewUnit,
     ScoringReport,
     ScrapedRepository,
     ThreadTurn,
+    TrustTier,
 )
 from pr_review_extractor.trust import score_contributors
 
@@ -307,23 +313,66 @@ def _collect_repeated_fingerprints(
     return {fp for fp, cnt in pr_counts.items() if cnt >= threshold}
 
 
+@dataclass
+class _CandidateUnit:
+    unit_id: str
+    pr_number: int
+    pr_title: str
+    pr_url: str
+    pr_state: str
+    kind: ReviewUnitKind
+    primary_author: str
+    trust_tier: TrustTier
+    author_weight: float
+    review_state: str
+    file_path: str | None
+    line: int | None
+    diff_hunk: str
+    codeowner_match: bool
+    is_resolved: bool
+    is_inline: bool
+    is_issue_comment: bool
+    multi_turn: bool
+    created_at: datetime
+    primary_body: str
+    turns: list[ThreadTurn]
+    heuristic: HandwrittenAssessment
+    url: str
+
+
+def _is_hard_stage1_drop(assessment: HandwrittenAssessment) -> bool:
+    """Zero-cost hard drops that should never be sent to the Stage-2 Decider."""
+    return (
+        assessment.is_boilerplate
+        or assessment.is_command
+        or assessment.is_repeated_template
+    )
+
+
 def score_repository_reviews(
     scraped: ScrapedRepository,
     config: ExtractorConfig,
     *,
     reference_time: datetime | None = None,
+    decider_client: StrandsDeciderClient | Any | None = None,
 ) -> ScoringReport:
-    """Filter to trusted contributors and dual-weight all historical PR review units."""
+    """Filter to trusted contributors and dual-weight all historical PR review units.
+
+    When `decider_client` is provided, Stage-1 heuristics act as a $0 pre-filter (dropping
+    bots, untrusted authors, LGTM/commands, and repeated macros) while Stage-2 Strands
+    Decider v2 evaluates all surviving comments (including terse high-authority ones).
+    """
     now = reference_time or datetime.now(UTC)
     profiles = score_contributors(scraped, config.trust)
     wcfg = config.weighting
+    dcfg = config.decider
     repeated_fps = _collect_repeated_fingerprints(
         scraped.pull_requests,
         wcfg.boilerplate_repeat_threshold,
     )
 
     dropped_reasons: Counter[str] = Counter()
-    scored_units: list[ScoredReviewUnit] = []
+    candidates: list[_CandidateUnit] = []
     total_candidates = 0
 
     for pr in scraped.pull_requests:
@@ -351,7 +400,7 @@ def score_repository_reviews(
                     wcfg,
                     is_repeated_template=fp in repeated_fps,
                 )
-                rank_val = prof.author_weight * assessment.score
+                rank_val = prof.author_weight * max(assessment.score, 0.01 if not _is_hard_stage1_drop(assessment) else 0.0)
                 if best_tuple is None or rank_val > best_tuple[0]:
                     best_tuple = (rank_val, idx, assessment)
 
@@ -359,7 +408,10 @@ def score_repository_reviews(
             _, best_idx, assessment = best_tuple
             primary_comment, primary_prof = trusted_comments[best_idx]
 
-            if assessment.score < wcfg.min_handwritten_score:
+            if _is_hard_stage1_drop(assessment):
+                dropped_reasons["below_handwritten_threshold"] += 1
+                continue
+            if decider_client is None and assessment.score < wcfg.min_handwritten_score:
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
 
@@ -367,7 +419,6 @@ def score_repository_reviews(
             path_owners = owners_for_path(scraped.codeowners_rules, file_path)
             codeowner_match = primary_prof.login in path_owners
 
-            # Build curated turns: trusted reviewers + optional PR-author replies for context
             turns: list[ThreadTurn] = []
             for c in thread.comments:
                 clogin = c.author.normalized_login
@@ -390,28 +441,9 @@ def score_repository_reviews(
                     )
                 )
 
-            multi_turn = len(turns) >= 2 and any(t.is_pr_author for t in turns)
-            combined, factors = _compute_combined_weight(
-                author_weight=primary_prof.author_weight,
-                handwritten_score=assessment.score,
-                review_state=thread.review_state,
-                is_inline=True,
-                is_issue_comment=False,
-                codeowner_match=codeowner_match,
-                multi_turn_discussion=multi_turn,
-                created_at=primary_comment.created_at,
-                now=now,
-                config=wcfg,
-            )
-
-            if combined < wcfg.min_final_weight:
-                dropped_reasons["below_combined_weight"] += 1
-                continue
-
-            scored_units.append(
-                ScoredReviewUnit(
+            candidates.append(
+                _CandidateUnit(
                     unit_id=f"pr{pr.number}-thread-{thread.id}",
-                    repo=scraped.repo,
                     pr_number=pr.number,
                     pr_title=pr.title,
                     pr_url=pr.url,
@@ -420,19 +452,19 @@ def score_repository_reviews(
                     primary_author=primary_comment.author.login,
                     trust_tier=primary_prof.tier,
                     author_weight=primary_prof.author_weight,
-                    handwritten_score=assessment.score,
-                    combined_weight=combined,
                     review_state=thread.review_state,
                     file_path=file_path,
                     line=primary_comment.line or thread.line,
                     diff_hunk=primary_comment.diff_hunk,
                     codeowner_match=codeowner_match,
                     is_resolved=thread.is_resolved,
+                    is_inline=True,
+                    is_issue_comment=False,
+                    multi_turn=len(turns) >= 2 and any(t.is_pr_author for t in turns),
                     created_at=primary_comment.created_at,
                     primary_body=primary_comment.body.strip(),
                     turns=turns,
-                    handwritten_assessment=assessment,
-                    weight_factors=factors,
+                    heuristic=assessment,
                     url=primary_comment.url or pr.url,
                 )
             )
@@ -457,7 +489,10 @@ def score_repository_reviews(
                 wcfg,
                 is_repeated_template=fp in repeated_fps,
             )
-            if assessment.score < wcfg.min_handwritten_score:
+            if _is_hard_stage1_drop(assessment):
+                dropped_reasons["below_handwritten_threshold"] += 1
+                continue
+            if decider_client is None and assessment.score < wcfg.min_handwritten_score:
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
 
@@ -465,26 +500,9 @@ def score_repository_reviews(
                 prof.login in owners_for_path(scraped.codeowners_rules, fpath)
                 for fpath in pr.changed_files
             )
-            combined, factors = _compute_combined_weight(
-                author_weight=prof.author_weight,
-                handwritten_score=assessment.score,
-                review_state=rev.state,
-                is_inline=False,
-                is_issue_comment=False,
-                codeowner_match=codeowner_match,
-                multi_turn_discussion=False,
-                created_at=rev.submitted_at,
-                now=now,
-                config=wcfg,
-            )
-            if combined < wcfg.min_final_weight:
-                dropped_reasons["below_combined_weight"] += 1
-                continue
-
-            scored_units.append(
-                ScoredReviewUnit(
+            candidates.append(
+                _CandidateUnit(
                     unit_id=f"pr{pr.number}-review-{rev.id}",
-                    repo=scraped.repo,
                     pr_number=pr.number,
                     pr_title=pr.title,
                     pr_url=pr.url,
@@ -493,10 +511,15 @@ def score_repository_reviews(
                     primary_author=rev.author.login,
                     trust_tier=prof.tier,
                     author_weight=prof.author_weight,
-                    handwritten_score=assessment.score,
-                    combined_weight=combined,
                     review_state=rev.state,
+                    file_path=None,
+                    line=None,
+                    diff_hunk="",
                     codeowner_match=codeowner_match,
+                    is_resolved=False,
+                    is_inline=False,
+                    is_issue_comment=False,
+                    multi_turn=False,
                     created_at=rev.submitted_at,
                     primary_body=rev.body.strip(),
                     turns=[
@@ -510,8 +533,7 @@ def score_repository_reviews(
                             created_at=rev.submitted_at,
                         )
                     ],
-                    handwritten_assessment=assessment,
-                    weight_factors=factors,
+                    heuristic=assessment,
                     url=rev.url or pr.url,
                 )
             )
@@ -536,7 +558,10 @@ def score_repository_reviews(
                 wcfg,
                 is_repeated_template=fp in repeated_fps,
             )
-            if assessment.score < wcfg.min_handwritten_score:
+            if _is_hard_stage1_drop(assessment):
+                dropped_reasons["below_handwritten_threshold"] += 1
+                continue
+            if decider_client is None and assessment.score < wcfg.min_handwritten_score:
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
 
@@ -544,26 +569,9 @@ def score_repository_reviews(
                 prof.login in owners_for_path(scraped.codeowners_rules, fpath)
                 for fpath in pr.changed_files
             )
-            combined, factors = _compute_combined_weight(
-                author_weight=prof.author_weight,
-                handwritten_score=assessment.score,
-                review_state="COMMENTED",
-                is_inline=False,
-                is_issue_comment=True,
-                codeowner_match=codeowner_match,
-                multi_turn_discussion=False,
-                created_at=ic.created_at,
-                now=now,
-                config=wcfg,
-            )
-            if combined < wcfg.min_final_weight:
-                dropped_reasons["below_combined_weight"] += 1
-                continue
-
-            scored_units.append(
-                ScoredReviewUnit(
+            candidates.append(
+                _CandidateUnit(
                     unit_id=f"pr{pr.number}-comment-{ic.id}",
-                    repo=scraped.repo,
                     pr_number=pr.number,
                     pr_title=pr.title,
                     pr_url=pr.url,
@@ -572,10 +580,15 @@ def score_repository_reviews(
                     primary_author=ic.author.login,
                     trust_tier=prof.tier,
                     author_weight=prof.author_weight,
-                    handwritten_score=assessment.score,
-                    combined_weight=combined,
                     review_state="COMMENTED",
+                    file_path=None,
+                    line=None,
+                    diff_hunk="",
                     codeowner_match=codeowner_match,
+                    is_resolved=False,
+                    is_inline=False,
+                    is_issue_comment=True,
+                    multi_turn=False,
                     created_at=ic.created_at,
                     primary_body=ic.body.strip(),
                     turns=[
@@ -589,11 +602,97 @@ def score_repository_reviews(
                             created_at=ic.created_at,
                         )
                     ],
-                    handwritten_assessment=assessment,
-                    weight_factors=factors,
+                    heuristic=assessment,
                     url=ic.url or pr.url,
                 )
             )
+
+    # Optional Stage-2 batch classification with Strands Decider v2
+    decider_results: dict[str, DeciderAssessment] = {}
+    if decider_client is not None and candidates:
+        states = {
+            cand.unit_id: format_decider_state(
+                repo=scraped.repo,
+                pr_number=cand.pr_number,
+                pr_title=cand.pr_title,
+                author=cand.primary_author,
+                trust_tier=cand.trust_tier,
+                review_state=cand.review_state,
+                kind=cand.kind,
+                file_path=cand.file_path,
+                diff_hunk=cand.diff_hunk,
+                body=cand.primary_body,
+            )
+            for cand in candidates
+        }
+        decider_results = decider_client.evaluate_batch(states)
+
+    scored_units: list[ScoredReviewUnit] = []
+    for cand in candidates:
+        decider_res = decider_results.get(cand.unit_id)
+        if decider_res is not None:
+            if not decider_res.keep:
+                dropped_reasons[decider_res.rejection_reason or "decider_rejected"] += 1
+                continue
+            if dcfg.mode == "decider":
+                effective_hw = decider_res.combined_decider_score
+            else:
+                effective_hw = round(
+                    min(1.0, 0.75 * decider_res.combined_decider_score + 0.25 * cand.heuristic.score),
+                    4,
+                )
+        else:
+            effective_hw = cand.heuristic.score
+
+        combined, factors = _compute_combined_weight(
+            author_weight=cand.author_weight,
+            handwritten_score=effective_hw,
+            review_state=cand.review_state,
+            is_inline=cand.is_inline,
+            is_issue_comment=cand.is_issue_comment,
+            codeowner_match=cand.codeowner_match,
+            multi_turn_discussion=cand.multi_turn,
+            created_at=cand.created_at,
+            now=now,
+            config=wcfg,
+        )
+        if decider_res is not None:
+            factors["decider_score"] = decider_res.combined_decider_score
+            factors["heuristic_score"] = cand.heuristic.score
+
+        if combined < wcfg.min_final_weight:
+            dropped_reasons["below_combined_weight"] += 1
+            continue
+
+        scored_units.append(
+            ScoredReviewUnit(
+                unit_id=cand.unit_id,
+                repo=scraped.repo,
+                pr_number=cand.pr_number,
+                pr_title=cand.pr_title,
+                pr_url=cand.pr_url,
+                pr_state=cand.pr_state,
+                kind=cand.kind,
+                primary_author=cand.primary_author,
+                trust_tier=cand.trust_tier,
+                author_weight=cand.author_weight,
+                handwritten_score=effective_hw,
+                combined_weight=combined,
+                review_state=cand.review_state,
+                file_path=cand.file_path,
+                line=cand.line,
+                diff_hunk=cand.diff_hunk,
+                codeowner_match=cand.codeowner_match,
+                is_resolved=cand.is_resolved,
+                created_at=cand.created_at,
+                primary_body=cand.primary_body,
+                turns=cand.turns,
+                handwritten_assessment=cand.heuristic,
+                decider_assessment=decider_res,
+                weight_factors=factors,
+                url=cand.url,
+            )
+        )
 
     scored_units.sort(key=lambda u: (u.combined_weight, u.author_weight, u.created_at), reverse=True)
 

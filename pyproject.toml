@@ -19,6 +19,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+sagemaker = [
+    "sagemaker>=2.230.0",
+]
 dev = [
     "pytest>=8.2.0",
     "pytest-httpx>=0.30.0",

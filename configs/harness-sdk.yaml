@@ -56,6 +56,25 @@ weighting:
   include_pr_author_context_replies: true
   boilerplate_repeat_threshold: 3
 
+decider:
+  # Optional Stage-2 Strands Decider v2 on SageMaker JumpStart (calibrated yes/no + choice scoring).
+  # Pass --decider-endpoint <name> to use an existing endpoint, OR --ephemeral-decider
+  # (with sagemaker_execution_role_arn + `uv sync --extra sagemaker`) to auto-create & delete per run.
+  enabled: false
+  mode: hybrid
+  region: us-west-2
+  endpoint_name: null
+  ephemeral: true
+  jumpstart_model_id: strands-decider-E4B-gemma4-v2
+  jumpstart_model_version: "*"
+  instance_type: ml.g6e.xlarge
+  sagemaker_execution_role_arn: null
+  accept_eula: true
+  min_generalizable_prob: 0.50
+  min_handwritten_prob: 0.45
+  noise_reject_confidence: 0.55
+  max_concurrency: 8
+
 memory:
   # Must match ^[a-zA-Z][a-zA-Z0-9_]{0,47}$
   memory_name: strands_harness_sdk_pr_reviews

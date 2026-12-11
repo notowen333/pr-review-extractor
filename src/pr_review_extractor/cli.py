@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from pr_review_extractor.config import ExtractorConfig, load_config
+from pr_review_extractor.decider import (
+    StrandsDeciderClient,
+    delete_sagemaker_endpoint_resources,
+    managed_decider_endpoint,
+)
 from pr_review_extractor.ingestor import AgentCoreReviewIngestor, prepare_memory_events
 from pr_review_extractor.memory_config import (
     build_create_memory_payload,
@@ -60,6 +65,50 @@ def _default_report_path(cfg: ExtractorConfig) -> Path:
 def _default_events_path(cfg: ExtractorConfig) -> Path:
     safe_repo = cfg.repo.replace("/", "__")
     return Path(cfg.scrape.cache_dir) / f"{safe_repo}.events.json"
+
+
+def _default_decider_cache_path(cfg: ExtractorConfig) -> Path:
+    safe_repo = cfg.repo.replace("/", "__")
+    return Path(cfg.scrape.cache_dir) / f"{safe_repo}.decider_cache.json"
+
+
+def _apply_decider_overrides(
+    cfg: ExtractorConfig,
+    *,
+    decider_endpoint: str | None = None,
+    ephemeral_decider: bool | None = None,
+    sagemaker_role_arn: str | None = None,
+) -> ExtractorConfig:
+    updates: dict[str, object] = {}
+    if decider_endpoint is not None:
+        updates["enabled"] = True
+        updates["endpoint_name"] = decider_endpoint
+    if ephemeral_decider is not None:
+        updates["ephemeral"] = ephemeral_decider
+        if ephemeral_decider:
+            updates["enabled"] = True
+    if sagemaker_role_arn is not None:
+        updates["sagemaker_execution_role_arn"] = sagemaker_role_arn
+    if not updates:
+        return cfg
+    return cfg.model_copy(update={"decider": cfg.decider.model_copy(update=updates)})
+
+
+def _score_with_optional_decider(scraped: Any, cfg: ExtractorConfig) -> ScoringReport:
+    if not cfg.decider.enabled:
+        return score_repository_reviews(scraped, cfg)
+
+    cache_path = cfg.decider.cache_path or str(_default_decider_cache_path(cfg))
+    if cfg.decider.ephemeral and not cfg.decider.endpoint_name:
+        console.print(
+            f"[bold cyan]Deploying ephemeral Strands Decider v2 endpoint[/bold cyan] "
+            f"(model={cfg.decider.jumpstart_model_id}, instance={cfg.decider.instance_type}) — "
+            "will auto-delete on exit..."
+        )
+    with managed_decider_endpoint(cfg.decider) as endpoint_name:
+        console.print(f"Scoring candidates with Strands Decider endpoint [bold]{endpoint_name}[/bold]...")
+        client = StrandsDeciderClient(cfg.decider, endpoint_name, cache_path=cache_path)
+        return score_repository_reviews(scraped, cfg, decider_client=client)
 
 
 def _print_scoring_summary(report: ScoringReport, top_n: int = 12) -> None:
@@ -203,13 +252,22 @@ def score_cmd(
     repo: Annotated[str | None, typer.Option("--repo", help="Override owner/repo.")] = None,
     input_path: Annotated[Path | None, typer.Option("--input", "-i", help="Scraped JSON snapshot path.")] = None,
     output: Annotated[Path | None, typer.Option("--output", "-o", help="Scored report JSON output path.")] = None,
+    decider_endpoint: Annotated[str | None, typer.Option("--decider-endpoint", help="Existing Strands Decider SageMaker endpoint name.")] = None,
+    ephemeral_decider: Annotated[bool | None, typer.Option("--ephemeral-decider/--no-ephemeral-decider", help="Auto-deploy and delete a temporary JumpStart Decider endpoint for this run.")] = None,
+    sagemaker_role_arn: Annotated[str | None, typer.Option("--sagemaker-role-arn", help="SageMaker execution role ARN for ephemeral JumpStart deployment.")] = None,
     top: Annotated[int, typer.Option("--top", help="Number of top weighted units to display.")] = 12,
 ) -> None:
     """Run contributor trust scoring and hand-written feedback weighting on a scraped snapshot."""
     cfg = _load_cfg(config, repo=repo)
+    cfg = _apply_decider_overrides(
+        cfg,
+        decider_endpoint=decider_endpoint,
+        ephemeral_decider=ephemeral_decider,
+        sagemaker_role_arn=sagemaker_role_arn,
+    )
     src = input_path or default_cache_path(cfg)
     scraped = load_scraped_repo(src)
-    report = score_repository_reviews(scraped, cfg)
+    report = _score_with_optional_decider(scraped, cfg)
 
     out_path = output or _default_report_path(cfg)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -217,6 +275,16 @@ def score_cmd(
 
     _print_scoring_summary(report, top_n=top)
     console.print(f"\n[bold green]Saved scoring report:[/bold green] {out_path}")
+
+
+@app.command("decider-cleanup")
+def decider_cleanup_cmd(
+    endpoint: Annotated[str, typer.Option("--endpoint", help="SageMaker endpoint name to delete.")],
+    region: Annotated[str, typer.Option("--region", help="AWS region.")] = "us-west-2",
+) -> None:
+    """Safety cleanup: delete a Strands Decider SageMaker endpoint, its config, and model."""
+    deleted = delete_sagemaker_endpoint_resources(endpoint, region)
+    console.print_json(json.dumps(deleted, indent=2))
 
 
 @app.command("ingest")
@@ -302,12 +370,21 @@ def run_cmd(
     region: Annotated[str | None, typer.Option("--region", help="Override AWS region.")] = None,
     role_arn: Annotated[str | None, typer.Option("--role-arn", help="Override memoryExecutionRoleArn.")] = None,
     memory_id: Annotated[str | None, typer.Option("--memory-id", help="Use an existing AgentCore Memory ID.")] = None,
-    dry_run: Annotated[bool, typer.Option("--dry-run", help="Scrape + score + export events without calling AWS.")] = False,
+    decider_endpoint: Annotated[str | None, typer.Option("--decider-endpoint", help="Existing Strands Decider SageMaker endpoint name.")] = None,
+    ephemeral_decider: Annotated[bool | None, typer.Option("--ephemeral-decider/--no-ephemeral-decider", help="Auto-deploy and delete a temporary JumpStart Decider endpoint.")] = None,
+    sagemaker_role_arn: Annotated[str | None, typer.Option("--sagemaker-role-arn", help="SageMaker execution role ARN for ephemeral JumpStart deployment.")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Scrape + score + export events without calling AWS AgentCore.")] = False,
     from_cache: Annotated[Path | None, typer.Option("--from-cache", help="Skip GitHub scrape and use existing scraped JSON.")] = None,
     github_token: Annotated[str | None, typer.Option("--github-token", envvar="GITHUB_TOKEN", help="GitHub API token.")] = None,
 ) -> None:
     """Run the full historical one-shot pipeline: setup-memory -> scrape -> score -> ingest."""
     cfg = _load_cfg(config, repo=repo, region=region, role_arn=role_arn)
+    cfg = _apply_decider_overrides(
+        cfg,
+        decider_endpoint=decider_endpoint,
+        ephemeral_decider=ephemeral_decider,
+        sagemaker_role_arn=sagemaker_role_arn,
+    )
 
     # 1. Scrape or load cached historical PRs
     if from_cache is not None:
@@ -317,8 +394,8 @@ def run_cmd(
             scraped = scraper.scrape()
         save_scraped_repo(scraped, default_cache_path(cfg))
 
-    # 2. Score trust & hand-written weights
-    report = score_repository_reviews(scraped, cfg)
+    # 2. Score trust & hand-written weights (optionally via ephemeral/existing Strands Decider v2)
+    report = _score_with_optional_decider(scraped, cfg)
     report_path = _default_report_path(cfg)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")

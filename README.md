@@ -72,6 +72,20 @@ uv run pr-review-extractor scrape -c configs/harness-sdk.yaml
 # Step B: Compute contributor trust scores & hand-written feedback weights
 uv run pr-review-extractor score -c configs/harness-sdk.yaml --top 15
 
+# Step B (optional): Enable Stage-2 Strands Decider v2 on SageMaker JumpStart
+# Option 1 — Ephemeral endpoint (auto-creates JumpStart endpoint, scores, and deletes on exit/Ctrl+C):
+uv sync --extra sagemaker
+uv run pr-review-extractor score -c configs/harness-sdk.yaml \
+  --ephemeral-decider \
+  --sagemaker-role-arn arn:aws:iam::<ACCOUNT_ID>:role/<SAGEMAKER_ROLE>
+
+# Option 2 — Existing endpoint:
+uv run pr-review-extractor score -c configs/harness-sdk.yaml \
+  --decider-endpoint <ENDPOINT_NAME>
+
+# Emergency manual teardown (if a process was SIGKILLed):
+uv run pr-review-extractor decider-cleanup --endpoint <ENDPOINT_NAME> --region us-west-2
+
 # Step C: Dry-run ingestion & export prepared AgentCore events JSON for inspection
 uv run pr-review-extractor ingest -c configs/harness-sdk.yaml --dry-run
 ```
