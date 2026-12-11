@@ -90,6 +90,7 @@ def test_bot_detection_catches_known_bots_and_extra_patterns() -> None:
     assert is_bot_account("dependabot[bot]")
     assert is_bot_account("coderabbitai")
     assert is_bot_account("strands-release-bot")
+    assert is_bot_account("strandly-the-agent")
     assert is_bot_account("any-user", user_type="Bot")
     assert is_bot_account("custom-ci-helper", extra_patterns=[r"^custom-ci-"])
     assert not is_bot_account("alice")

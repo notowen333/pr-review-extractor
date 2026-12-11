@@ -41,6 +41,7 @@ ASSOCIATION_SCORE: dict[AuthorAssociation, float] = {
 DEFAULT_BOT_PATTERNS: tuple[str, ...] = (
     r".*\[bot\]$",
     r".*[-_]bot$",
+    r".*[-_]agent$",
     r"^dependabot",
     r"^renovate",
     r"^github-actions$",
@@ -209,6 +210,13 @@ def score_contributors(
         (st.reviews_given + st.changes_requested_given for st in human_stats),
         default=0,
     )
+    # If CODEOWNERS only contains @org/team entries (no individual logins), redistribute its weight
+    has_individual_codeowners = any(st.in_codeowners for st in human_stats)
+    active_weights = dict(SIGNAL_WEIGHTS)
+    if not has_individual_codeowners:
+        active_weights["codeowners"] = 0.0
+    total_w = sum(active_weights.values()) or 1.0
+    active_weights = {k: v / total_w for k, v in active_weights.items()}
 
     excluded_set = set(config.exclude_users)
     profiles: dict[str, ContributorTrustProfile] = {}
@@ -260,11 +268,11 @@ def score_contributors(
         review_sig = _log_normalize(st.reviews_given + st.changes_requested_given, max_reviews)
 
         auto_score = (
-            SIGNAL_WEIGHTS["association"] * assoc_sig
-            + SIGNAL_WEIGHTS["merge_authority"] * merge_sig
-            + SIGNAL_WEIGHTS["codeowners"] * codeowners_sig
-            + SIGNAL_WEIGHTS["commit_activity"] * commit_sig
-            + SIGNAL_WEIGHTS["review_activity"] * review_sig
+            active_weights["association"] * assoc_sig
+            + active_weights["merge_authority"] * merge_sig
+            + active_weights["codeowners"] * codeowners_sig
+            + active_weights["commit_activity"] * commit_sig
+            + active_weights["review_activity"] * review_sig
         )
         auto_score = round(min(1.0, max(0.0, auto_score)), 4)
 

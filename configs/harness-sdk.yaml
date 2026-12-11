@@ -10,7 +10,8 @@ trust:
   users: {}
   #   alice:
   #     tier: core_maintainer
-  exclude_users: []
+  exclude_users:
+    - strandly-the-agent
   extra_bot_patterns:
     - "^strands-.*bot$"
 

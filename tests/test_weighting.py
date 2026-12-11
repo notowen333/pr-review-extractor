@@ -18,7 +18,17 @@ from pr_review_extractor.weighting import assess_handwritten_feedback, score_rep
 
 def test_handwritten_assessment_filters_boilerplate_and_commands() -> None:
     wcfg = WeightingConfig()
-    for noise in ("LGTM!", "looks good to me", "+1", "👍", "/lgtm\n/approve", "bors r+", "thanks!"):
+    for noise in (
+        "LGTM!",
+        "looks good to me",
+        "+1",
+        "👍",
+        "/lgtm\n/approve",
+        "bors r+",
+        "thanks!",
+        "Done in 0caf5e871. Updated the test.",
+        "Updated in c882347d1 to match the spec.",
+    ):
         res = assess_handwritten_feedback(noise, wcfg)
         assert res.score == 0.0, f"Expected 0.0 for {noise!r}, got {res.score}"
 
