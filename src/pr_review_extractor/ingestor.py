@@ -312,27 +312,14 @@ class AgentCoreReviewIngestor:
 
         return results
 
-    def query_review_knowledge(
+    def _build_metadata_filters(
         self,
-        query: str,
         *,
-        strategy: str = "standards",
         min_combined_weight: float | None = None,
         trust_tier: str | None = None,
+        polarity: str | None = None,
         review_area: str | None = None,
-        top_k: int = 10,
     ) -> list[dict[str, Any]]:
-        """Retrieve extracted long-term PR review memories with optional weight/tier filters."""
-        actor_id = self.config.resolved_actor_id()
-        prefix = self.config.memory.namespace_prefix.rstrip("/")
-        namespace_map = {
-            "standards": f"{prefix}/{actor_id}/standards/",
-            "preferences": f"{prefix}/{actor_id}/preferences/",
-            "reflections": f"{prefix}/{actor_id}/reflections/",
-            "all": f"{prefix}/{actor_id}/",
-        }
-        namespace = namespace_map.get(strategy, f"{prefix}/{actor_id}/")
-
         filters: list[dict[str, Any]] = []
         if min_combined_weight is not None:
             filters.append(
@@ -350,6 +337,14 @@ class AgentCoreReviewIngestor:
                     "right": {"metadataValue": {"stringValue": trust_tier}},
                 }
             )
+        if polarity is not None:
+            filters.append(
+                {
+                    "left": {"metadataKey": "polarity"},
+                    "operator": "EQUALS_TO",
+                    "right": {"metadataValue": {"stringValue": polarity}},
+                }
+            )
         if review_area is not None:
             filters.append(
                 {
@@ -358,6 +353,79 @@ class AgentCoreReviewIngestor:
                     "right": {"metadataValue": {"stringValue": review_area}},
                 }
             )
+        return filters
+
+    def _resolve_namespace(self, strategy: str) -> str:
+        actor_id = self.config.resolved_actor_id()
+        prefix = self.config.memory.namespace_prefix.rstrip("/")
+        namespace_map = {
+            "standards": f"{prefix}/{actor_id}/standards/",
+            "preferences": f"{prefix}/{actor_id}/preferences/",
+            "reflections": f"{prefix}/{actor_id}/reflections/",
+            "all": f"{prefix}/{actor_id}/",
+        }
+        return namespace_map.get(strategy, f"{prefix}/{actor_id}/")
+
+    def list_review_playbook(
+        self,
+        *,
+        strategy: str = "all",
+        min_combined_weight: float | None = None,
+        trust_tier: str | None = None,
+        polarity: str | None = None,
+        review_area: str | None = None,
+        max_records: int = 100,
+    ) -> list[dict[str, Any]]:
+        """List consolidated playbook records directly (Pattern 1: prompt-injected playbook)."""
+        namespace = self._resolve_namespace(strategy)
+        filters = self._build_metadata_filters(
+            min_combined_weight=min_combined_weight,
+            trust_tier=trust_tier,
+            polarity=polarity,
+            review_area=review_area,
+        )
+        records: list[dict[str, Any]] = []
+        next_token: str | None = None
+
+        while len(records) < max_records:
+            kwargs: dict[str, Any] = {
+                "memoryId": self.memory_id,
+                "namespace": namespace,
+                "maxResults": min(50, max_records - len(records)),
+            }
+            if filters:
+                kwargs["metadataFilters"] = filters
+            if next_token:
+                kwargs["nextToken"] = next_token
+
+            resp = self._client.list_memory_records(**kwargs)
+            batch = list(resp.get("memoryRecordSummaries") or [])
+            records.extend(batch)
+            next_token = resp.get("nextToken")
+            if not next_token or not batch:
+                break
+
+        return records[:max_records]
+
+    def query_review_knowledge(
+        self,
+        query: str,
+        *,
+        strategy: str = "standards",
+        min_combined_weight: float | None = None,
+        trust_tier: str | None = None,
+        polarity: str | None = None,
+        review_area: str | None = None,
+        top_k: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Retrieve extracted long-term PR review memories with optional weight/tier/polarity filters."""
+        namespace = self._resolve_namespace(strategy)
+        filters = self._build_metadata_filters(
+            min_combined_weight=min_combined_weight,
+            trust_tier=trust_tier,
+            polarity=polarity,
+            review_area=review_area,
+        )
 
         search_criteria: dict[str, Any] = {
             "searchQuery": query,

@@ -42,7 +42,7 @@ memory:
   event_expiry_duration_days: 365
   enable_semantic_strategy: true
   enable_preference_strategy: true
-  enable_episodic_strategy: true
+  enable_episodic_strategy: false
   enable_metadata_schema: true
   namespace_prefix: /review-knowledge
 

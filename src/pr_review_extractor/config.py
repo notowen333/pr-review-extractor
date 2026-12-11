@@ -161,7 +161,7 @@ class AgentCoreMemoryConfig(BaseModel):
     reflection_model_id: str = "us.anthropic.claude-3-7-sonnet-20250219-v1:0"
     enable_semantic_strategy: bool = True
     enable_preference_strategy: bool = True
-    enable_episodic_strategy: bool = True
+    enable_episodic_strategy: bool = False
     enable_metadata_schema: bool = True
     namespace_prefix: str = "/review-knowledge"
     domain_context: str = (

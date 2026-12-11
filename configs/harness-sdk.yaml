@@ -94,7 +94,8 @@ memory:
   reflection_model_id: us.anthropic.claude-3-7-sonnet-20250219-v1:0
   enable_semantic_strategy: true
   enable_preference_strategy: true
-  enable_episodic_strategy: true
+  # Opt-in: off by default to avoid per-PR episode bloat & extra extraction tokens
+  enable_episodic_strategy: false
   enable_metadata_schema: true
   namespace_prefix: /review-knowledge
   domain_context: >

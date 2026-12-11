@@ -30,14 +30,26 @@ Historical PRs (MERGED/CLOSED)   ──▶  1. Hybrid Contributor Trust (trust.p
 
 ### Why the AgentCore Memory Configuration Fits Code Reviews
 
-1. **Three Complementary Custom Strategies** (with domain-tuned extraction, consolidation, and reflection prompts):
-   - **`pr_review_standards`** (`/review-knowledge/{actorId}/standards/`): Extracts durable architectural invariants, API contracts, error-handling norms, and testing standards; resolves conflicts in favor of higher `AUTHOR_WEIGHT` / `TRUST_TIER` and more recent reviews.
-   - **`maintainer_preferences`** (`/review-knowledge/{actorId}/preferences/`): Maps trusted maintainer feedback to the `USER` role so AgentCore's preference strategy natively captures how top maintainers expect code to be structured, named, tested, and scoped.
-   - **`pr_review_episodes`** (`/review-knowledge/{actorId}/episodes/{sessionId}/` + `/review-knowledge/{actorId}/reflections/`): Captures concrete historical bugs/design critiques and reflects across PRs to synthesize recurring failure modes.
-2. **Typed, Indexed Metadata Schema (`indexedKeys` + `memoryRecordSchema`)**:
-   - Indexes `combined_weight`, `author_weight`, `handwritten_weight`, `trust_tier`, `review_area`, and `repo` directly on extracted long-term memory records, enabling filtered retrieval (`combined_weight >= 0.7`, `trust_tier == "core_maintainer"`, `review_area CONTAINS "error-handling"`).
-3. **Repo-Scoped `actorId` (`repo:<owner>/<repo>`)**:
-   - Isolates each repository cleanly under a single AgentCore Memory resource so one memory resource can even serve multiple repos if desired.
+1. **Two Default Custom Strategies (+ Opt-In Episodic):**
+   - **`pr_review_standards`** (`/review-knowledge/{actorId}/standards/`): Extracts compact, prescriptive rules (`[RULE] <rule>. When: <scope>. Why: <rationale>.`, ≤40 words) and aggressively merges/prunes one-offs during consolidation, resolving conflicts in favor of higher `AUTHOR_WEIGHT` / `TRUST_TIER` and newer reviews.
+   - **`maintainer_preferences`** (`/review-knowledge/{actorId}/preferences/`): Maps trusted maintainer feedback to the `USER` role so AgentCore natively extracts both positive maintainer tastes (`[PREFER]`) and explicit anti-nitpick / intentional-exception signals (`[DO_NOT_NITPICK]`).
+   - **`pr_review_episodes`** *(opt-in, `enable_episodic_strategy: false` by default)*: Optional per-PR episodes (`/episodes/{sessionId}/`) and cross-PR reflections (`/reflections/`). Kept off by default to avoid per-PR record bloat and ~33% extra extraction cost when a compact playbook is the primary goal.
+2. **Typed, Indexed Metadata Schema (`indexedKeys` + `memoryRecordSchema`):**
+   - Indexes `combined_weight`, `author_weight`, `handwritten_weight`, `trust_tier`, `polarity` (`ENFORCE` | `PREFER` | `DO_NOT_NITPICK`), `review_area`, and `repo` directly on extracted long-term memory records.
+3. **Repo-Scoped `actorId` (`repo:<owner>/<repo>`):**
+   - Keeps general learnings at the repository level rather than fragmenting by file path or individual reviewer, so one memory resource cleanly serves multiple repos while surfacing general principles by concept.
+
+---
+
+## Downstream Access Patterns (Working Backwards from a New PR)
+
+Rather than passing a raw PR diff into vector search (where diff syntax and imports dilute embeddings), production AI code-review tools converge on three access patterns. The extraction prompts, namespaces, and indexed metadata here were designed specifically to support all three:
+
+| Access Pattern | Industry Inspiration | How a Reviewing Agent Uses This Memory | How Our Extraction Fits It |
+| :--- | :--- | :--- | :--- |
+| **1. Prompt-Injected Playbook** | **Qodo Merge** (Rule Miner / `best_practices.md`) | On a new PR, call `list_memory_records` (e.g. `combined_weight >= 0.70`) and inject the consolidated repo playbook directly into the reviewer's system prompt — zero retrieval miss rate. | Custom prompts enforce compact ≤40-word `[RULE]` / `[PREFER]` records, aggressive deduplication, and opt-in `episodic` so the entire repo playbook stays small (~30–60 records). Use `pr-review-extractor playbook`. |
+| **2. On-Demand Agentic Retrieval** | **CodeRabbit** (Living Memory) / **Strands** tool loops | Give the reviewing agent a `retrieve_review_memory(query)` tool backed by `retrieve_memory_records`. As the agent inspects the PR, it queries specific concepts (*"async cancellation"*, *"backwards compatibility"*). | Flat repo-level namespaces (`/standards/`, `/preferences/`) let general principles surface by concept regardless of file path, with `review_area` and `combined_weight` metadata filters. Use `pr-review-extractor query`. |
+| **3. Post-Review Judge Filter** | **Qodo Merge** (Judge Agent) / **Greptile** (Adaptive Noise Filtering) | Generate draft review comments first, then check each draft comment against memory to suppress known false positives and verify maintainer conviction before posting. | `maintainer_preferences` explicitly extracts `[DO_NOT_NITPICK]` waivers/intentional tradeoffs and tags them with `polarity=DO_NOT_NITPICK`, so a judge pass can filter directly on `polarity` and `trust_tier`. |
 
 ---
 
@@ -114,9 +126,16 @@ uv run pr-review-extractor run \
   --role-arn arn:aws:iam::<ACCOUNT_ID>:role/<YOUR_ROLE>
 ```
 
-### 5. Query Extracted Review Knowledge
+### 5. Access Extracted Review Knowledge (Playbook, Query, or Judge)
 
 ```bash
+# Pattern 1: Pull the full high-conviction review playbook via list_memory_records
+uv run pr-review-extractor playbook \
+  -c configs/harness-sdk.yaml \
+  --memory-id <MEMORY_ID> \
+  --min-weight 0.70
+
+# Pattern 2: Semantic query for an agent tool
 uv run pr-review-extractor query \
   "error handling and async lifecycle conventions" \
   -c configs/harness-sdk.yaml \
@@ -124,6 +143,14 @@ uv run pr-review-extractor query \
   --strategy standards \
   --min-weight 0.70 \
   --trust-tier core_maintainer
+
+# Pattern 3: Post-review judge check against maintainer anti-nitpick exceptions
+uv run pr-review-extractor query \
+  "should we abstract this helper into a base class?" \
+  -c configs/harness-sdk.yaml \
+  --memory-id <MEMORY_ID> \
+  --strategy preferences \
+  --polarity DO_NOT_NITPICK
 ```
 
 ---

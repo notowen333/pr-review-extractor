@@ -22,28 +22,41 @@ def _validate_create_memory_params(payload: dict) -> None:
 
 
 def test_custom_memory_payload_matches_botocore_schema() -> None:
-    cfg = AgentCoreMemoryConfig(
+    # Default config enables standards + preferences (episodic is opt-in)
+    default_cfg = AgentCoreMemoryConfig(
         memory_name="strands_harness_sdk_pr_reviews",
         strategy_mode="custom",
         memory_execution_role_arn="arn:aws:iam::123456789012:role/BedrockAgentCoreMemoryRole",
         record_expiry_days=730,
     )
-    payload = build_create_memory_payload(cfg)
-    _validate_create_memory_params(payload)
-
-    assert len(payload["memoryStrategies"]) == 3
-    names = [s["customMemoryStrategy"]["name"] for s in payload["memoryStrategies"]]
-    assert names == ["pr_review_standards", "maintainer_preferences", "pr_review_episodes"]
-    indexed = {k["key"]: k["type"] for k in payload["indexedKeys"]}
+    default_payload = build_create_memory_payload(default_cfg)
+    _validate_create_memory_params(default_payload)
+    assert [s["customMemoryStrategy"]["name"] for s in default_payload["memoryStrategies"]] == [
+        "pr_review_standards",
+        "maintainer_preferences",
+    ]
+    indexed = {k["key"]: k["type"] for k in default_payload["indexedKeys"]}
     assert indexed["combined_weight"] == "NUMBER"
     assert indexed["trust_tier"] == "STRING"
+    assert indexed["polarity"] == "STRING"
     assert indexed["review_area"] == "STRINGLIST"
+
+    # Opt-in episodic strategy also validates cleanly
+    full_cfg = default_cfg.model_copy(update={"enable_episodic_strategy": True})
+    full_payload = build_create_memory_payload(full_cfg)
+    _validate_create_memory_params(full_payload)
+    assert [s["customMemoryStrategy"]["name"] for s in full_payload["memoryStrategies"]] == [
+        "pr_review_standards",
+        "maintainer_preferences",
+        "pr_review_episodes",
+    ]
 
 
 def test_builtin_memory_payload_matches_botocore_schema() -> None:
     cfg = AgentCoreMemoryConfig(
         memory_name="generic_pr_reviews",
         strategy_mode="builtin",
+        enable_episodic_strategy=True,
         enable_metadata_schema=True,
     )
     payload = build_create_memory_payload(cfg)

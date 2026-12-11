@@ -27,59 +27,71 @@ TRUST_TIER_VALUES: list[str] = [
     "trusted_contributor",
 ]
 
+POLARITY_VALUES: list[str] = [
+    "ENFORCE",
+    "PREFER",
+    "DO_NOT_NITPICK",
+]
+
 
 def _semantic_extraction_prompt(domain_context: str) -> str:
     return (
         f"Domain context: {domain_context}\n"
-        "You are extracting durable, reusable software engineering standards, architectural invariants, "
-        "API contracts, error-handling rules, testing expectations, and security/performance norms "
-        "from historical pull request code reviews.\n"
+        "You are extracting a compact, high-signal playbook of durable engineering standards, "
+        "architectural invariants, API contracts, error-handling rules, and testing requirements "
+        "from historical PR reviews.\n"
         "Weighting & authority rules:\n"
-        "1. Every review comment is annotated with TRUST_TIER (core_maintainer > maintainer > trusted_contributor), "
+        "1. Every review is annotated with TRUST_TIER (core_maintainer > maintainer > trusted_contributor), "
         "AUTHOR_WEIGHT (0.0-1.0), HANDWRITTEN_SCORE (0.0-1.0), and COMBINED_WEIGHT (0.0-1.0).\n"
         "2. Treat high-weight, hand-written feedback from core_maintainer or CODEOWNER reviewers "
-        "(COMBINED_WEIGHT >= 0.70) as authoritative repository standards and preserve their rationale.\n"
-        "3. Treat medium-weight feedback (0.40-0.69) as supporting conventions when clearly reasoned.\n"
-        "4. Ignore ephemeral PR-specific trivia (one-off variable typos, merge conflicts, transient CI issues) "
-        "that will not generalize to future PRs.\n"
-        "5. Phrase each extracted memory as an actionable engineering rule or invariant, including WHY it matters "
-        "and which subsystem/pattern it applies to."
+        "(COMBINED_WEIGHT >= 0.70) as authoritative repository rules.\n"
+        "3. Ignore ephemeral PR-specific trivia (one-off variable typos, merge conflicts, transient CI noise).\n"
+        "Output format (strict & compact so the full playbook fits cleanly in a review prompt):\n"
+        "- Emit 1 concise record per distinct rule using: "
+        "'[RULE] <clear imperative rule>. When: <trigger/scope>. Why: <concise rationale>.'\n"
+        "- Target <= 40 words per record; do not pad with PR narrative or generic software platitudes."
     )
 
 
 def _semantic_consolidation_prompt() -> str:
     return (
-        "Consolidate extracted PR review standards into concise, non-redundant repository guidelines.\n"
-        "Conflict resolution rules:\n"
-        "1. When two guidelines overlap, merge them while preserving concrete exceptions and edge cases.\n"
-        "2. When two guidelines conflict, prefer guidance backed by higher TRUST_TIER / AUTHOR_WEIGHT "
-        "(core_maintainer overrides maintainer, which overrides trusted_contributor) and higher HANDWRITTEN_SCORE.\n"
-        "3. Among equal-authority maintainers, prefer the more recent PR review decision.\n"
-        "4. Retain brief provenance cues (e.g., subsystem/module and whether a rule is a hard invariant vs recommendation)."
+        "Consolidate extracted PR review standards into a tight, non-redundant repository playbook "
+        "(aiming for crisp, atomic rules rather than verbose paragraphs).\n"
+        "Consolidation & conflict rules:\n"
+        "1. Aggressively merge overlapping rules into one canonical '[RULE] ... When: ... Why: ...' entry, "
+        "preserving important exceptions.\n"
+        "2. Prune narrow, low-weight one-offs that do not generalize across PRs.\n"
+        "3. On conflict, prefer guidance backed by higher TRUST_TIER / AUTHOR_WEIGHT "
+        "(core_maintainer > maintainer > trusted_contributor) and higher HANDWRITTEN_SCORE; "
+        "break equal-authority ties in favor of the more recent review."
     )
 
 
 def _preference_extraction_prompt(domain_context: str) -> str:
     return (
         f"Domain context: {domain_context}\n"
-        "Extract recurring maintainer code-review preferences from the USER (trusted reviewer) messages: "
-        "idiomatic patterns they favor, anti-patterns they reject, PR scoping/granularity expectations, "
-        "naming/typing/documentation tastes, and how they expect tests and public APIs to be shaped.\n"
-        "Weighting rules:\n"
-        "1. Strongly prioritize preferences expressed in hand-written prose (HIGH HANDWRITTEN_SCORE) "
-        "by core_maintainer and maintainer reviewers (HIGH AUTHOR_WEIGHT).\n"
-        "2. Distinguish firm maintainer expectations (e.g., from CHANGES_REQUESTED reviews) from soft stylistic nits.\n"
-        "3. Do NOT extract generic truisms ('write clean code'); capture concrete, repo-specific preferences."
+        "Extract TWO kinds of recurring maintainer review signals from USER (trusted reviewer) messages:\n"
+        "A) Positive preferences ('[PREFER]'): concrete idioms, API ergonomics, naming/typing tastes, "
+        "testing rigor, and PR scoping expectations that top maintainers consistently ask for.\n"
+        "B) Anti-nitpick / intentional-exception rules ('[DO_NOT_NITPICK]'): things maintainers explicitly "
+        "waive, accept as intentional tradeoffs, deem out-of-scope, or ask reviewers NOT to over-abstract "
+        "or nitpick (critical for suppressing false-positive AI review comments).\n"
+        "Weighting & format rules:\n"
+        "1. Prioritize hand-written prose (high HANDWRITTEN_SCORE) from core_maintainer / maintainer reviewers.\n"
+        "2. Keep each record compact (<= 40 words): "
+        "'[PREFER] <preference>. Context: <when>. Why: <reason>.' OR "
+        "'[DO_NOT_NITPICK] <what to leave alone>. Context: <when>. Why: <intentional tradeoff>.'\n"
+        "3. Never extract generic truisms ('write clean code')."
     )
 
 
 def _preference_consolidation_prompt() -> str:
     return (
-        "Consolidate maintainer review preferences into a coherent profile for reviewing future PRs.\n"
-        "1. Elevate preferences reinforced across multiple PRs or stated emphatically by core_maintainers.\n"
-        "2. Resolve conflicting style or design preferences in favor of higher-authority maintainers "
-        "(higher AUTHOR_WEIGHT / core_maintainer tier) and more recent reviews.\n"
-        "3. Keep each preference crisp, specific, and directly usable by an automated code-review agent."
+        "Consolidate maintainer preferences and anti-nitpick exceptions into a crisp, prompt-ready set.\n"
+        "1. Merge duplicate '[PREFER]' and '[DO_NOT_NITPICK]' entries; keep each record <= 40 words.\n"
+        "2. Elevate patterns reinforced across multiple PRs or stated by core_maintainers.\n"
+        "3. Resolve conflicts in favor of higher AUTHOR_WEIGHT / TRUST_TIER and more recent reviews, "
+        "explicitly preserving '[DO_NOT_NITPICK]' exceptions so downstream review judges suppress noise."
     )
 
 
@@ -113,6 +125,7 @@ def build_indexed_keys() -> list[dict[str, str]]:
     return [
         {"key": "repo", "type": "STRING"},
         {"key": "trust_tier", "type": "STRING"},
+        {"key": "polarity", "type": "STRING"},
         {"key": "author_weight", "type": "NUMBER"},
         {"key": "handwritten_weight", "type": "NUMBER"},
         {"key": "combined_weight", "type": "NUMBER"},
@@ -141,6 +154,27 @@ def build_memory_record_schema() -> dict[str, Any]:
                         ),
                         "validation": {
                             "stringValidation": {"allowedValues": TRUST_TIER_VALUES}
+                        },
+                    }
+                },
+            },
+            {
+                "key": "polarity",
+                "type": "STRING",
+                "extractionType": "LLM_INFERRED",
+                "extractionConfig": {
+                    "llmExtractionConfig": {
+                        "definition": (
+                            "Whether this record is a hard standard to enforce (ENFORCE), "
+                            "a positive style/design preference (PREFER), or an intentional "
+                            "exception / anti-nitpick rule to suppress noise (DO_NOT_NITPICK)."
+                        ),
+                        "llmExtractionInstruction": (
+                            "Classify as ENFORCE for '[RULE]' standards, PREFER for '[PREFER]' "
+                            "maintainer tastes, or DO_NOT_NITPICK for '[DO_NOT_NITPICK]' waivers/exceptions."
+                        ),
+                        "validation": {
+                            "stringValidation": {"allowedValues": POLARITY_VALUES}
                         },
                     }
                 },

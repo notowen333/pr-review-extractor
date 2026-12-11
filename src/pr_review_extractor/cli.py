@@ -338,6 +338,29 @@ def ingest_cmd(
     )
 
 
+@app.command("playbook")
+def playbook_cmd(
+    config: Annotated[Path, typer.Option("--config", "-c", help="Path to YAML config file.")],
+    memory_id: Annotated[str, typer.Option("--memory-id", help="AgentCore Memory ID.")],
+    strategy: Annotated[str, typer.Option("--strategy", help="all | standards | preferences | reflections")] = "all",
+    min_weight: Annotated[float | None, typer.Option("--min-weight", help="Filter combined_weight >= value.")] = None,
+    trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (e.g. core_maintainer).")] = None,
+    polarity: Annotated[str | None, typer.Option("--polarity", help="ENFORCE | PREFER | DO_NOT_NITPICK")] = None,
+    max_records: Annotated[int, typer.Option("--max-records", help="Max playbook records to list.")] = 60,
+) -> None:
+    """Export the consolidated review playbook via list_memory_records (Pattern 1)."""
+    cfg = _load_cfg(config)
+    ingestor = AgentCoreReviewIngestor(cfg, memory_id=memory_id)
+    records = ingestor.list_review_playbook(
+        strategy=strategy,
+        min_combined_weight=min_weight,
+        trust_tier=trust_tier,
+        polarity=polarity,
+        max_records=max_records,
+    )
+    console.print_json(json.dumps(records, indent=2, default=str))
+
+
 @app.command("query")
 def query_cmd(
     query: Annotated[str, typer.Argument(help="Natural language search query.")],
@@ -346,10 +369,11 @@ def query_cmd(
     strategy: Annotated[str, typer.Option("--strategy", help="standards | preferences | reflections | all")] = "standards",
     min_weight: Annotated[float | None, typer.Option("--min-weight", help="Filter combined_weight >= value.")] = None,
     trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (e.g. core_maintainer).")] = None,
+    polarity: Annotated[str | None, typer.Option("--polarity", help="ENFORCE | PREFER | DO_NOT_NITPICK")] = None,
     area: Annotated[str | None, typer.Option("--area", help="Filter review_area tag (e.g. error-handling).")] = None,
     top_k: Annotated[int, typer.Option("--top-k", help="Maximum records to retrieve.")] = 10,
 ) -> None:
-    """Query extracted PR review knowledge from AgentCore Memory with weight/authority filters."""
+    """Query extracted PR review knowledge from AgentCore Memory with weight/authority/polarity filters."""
     cfg = _load_cfg(config)
     ingestor = AgentCoreReviewIngestor(cfg, memory_id=memory_id)
     records = ingestor.query_review_knowledge(
@@ -357,6 +381,7 @@ def query_cmd(
         strategy=strategy,
         min_combined_weight=min_weight,
         trust_tier=trust_tier,
+        polarity=polarity,
         review_area=area,
         top_k=top_k,
     )

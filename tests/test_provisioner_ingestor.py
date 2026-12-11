@@ -62,10 +62,23 @@ class FakeDataClient:
     def __init__(self) -> None:
         self.events_sent: list[dict[str, Any]] = []
         self.queries_sent: list[dict[str, Any]] = []
+        self.list_calls: list[dict[str, Any]] = []
 
     def create_event(self, **kwargs: Any) -> dict[str, Any]:
         self.events_sent.append(kwargs)
         return {"event": {"eventId": f"ev-{len(self.events_sent)}"}}
+
+    def list_memory_records(self, **kwargs: Any) -> dict[str, Any]:
+        self.list_calls.append(kwargs)
+        return {
+            "memoryRecordSummaries": [
+                {
+                    "memoryRecordId": "rec-1",
+                    "content": {"text": "[RULE] Never swallow asyncio.CancelledError."},
+                    "metadata": {"polarity": {"stringValue": "ENFORCE"}},
+                }
+            ]
+        }
 
     def retrieve_memory_records(self, **kwargs: Any) -> dict[str, Any]:
         self.queries_sent.append(kwargs)
@@ -195,14 +208,26 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     # Validate idempotent clientToken stability
     assert ingestor.build_create_event_kwargs(events[0])["clientToken"] == fake_data.events_sent[0]["clientToken"]
 
-    # Validate RetrieveMemoryRecords request with weight/tier/area metadata filters
+    # Validate RetrieveMemoryRecords request with weight/tier/polarity/area metadata filters
     records = ingestor.query_review_knowledge(
         "async cancellation",
         strategy="standards",
         min_combined_weight=0.75,
         trust_tier="core_maintainer",
+        polarity="ENFORCE",
         review_area="async-concurrency",
     )
     assert len(records) == 1
     q_report = validator.validate(fake_data.queries_sent[0], retrieve_shape)
     assert not q_report.has_errors(), q_report.generate_report()
+
+    # Validate ListMemoryRecords (Pattern 1: prompt-injected playbook) against real botocore schema
+    list_shape = data_model.operation_model("ListMemoryRecords").input_shape
+    playbook = ingestor.list_review_playbook(
+        strategy="all",
+        min_combined_weight=0.70,
+        polarity="DO_NOT_NITPICK",
+    )
+    assert len(playbook) == 1
+    l_report = validator.validate(fake_data.list_calls[0], list_shape)
+    assert not l_report.has_errors(), l_report.generate_report()
