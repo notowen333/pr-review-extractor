@@ -1,0 +1,113 @@
+"""Provision and inspect Amazon Bedrock AgentCore Memory resources."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from typing import Any
+
+import boto3
+
+from pr_review_extractor.config import AgentCoreMemoryConfig
+from pr_review_extractor.memory_config import build_create_memory_payload
+
+logger = logging.getLogger(__name__)
+
+
+class AgentCoreMemoryProvisioner:
+    """Control-plane helper for creating, locating, and awaiting AgentCore Memory resources."""
+
+    def __init__(
+        self,
+        config: AgentCoreMemoryConfig,
+        control_client: Any | None = None,
+    ) -> None:
+        self.config = config
+        self._client = control_client or boto3.client(
+            "bedrock-agentcore-control",
+            region_name=config.region,
+        )
+
+    def find_existing_by_name(self, name: str | None = None) -> dict[str, Any] | None:
+        """Find an existing non-deleting AgentCore Memory with the exact given name."""
+        target = name or self.config.memory_name
+        next_token: str | None = None
+
+        while True:
+            kwargs: dict[str, Any] = {}
+            if next_token:
+                kwargs["nextToken"] = next_token
+            resp = self._client.list_memories(**kwargs)
+            for summary in resp.get("memories") or []:
+                mem_id = summary.get("id")
+                status = summary.get("status")
+                if not mem_id or status == "DELETING":
+                    continue
+                # AgentCore memory IDs typically start with "<name>-<10char>"
+                if mem_id.startswith(f"{target}-"):
+                    detail = self._client.get_memory(memoryId=mem_id).get("memory") or {}
+                    if detail.get("name") == target:
+                        return detail
+            next_token = resp.get("nextToken")
+            if not next_token:
+                break
+        return None
+
+    def wait_until_active(
+        self,
+        memory_id: str,
+        *,
+        timeout_seconds: int = 300,
+        poll_interval_seconds: float = 5.0,
+    ) -> dict[str, Any]:
+        """Poll GetMemory until the resource reaches ACTIVE (or raises on FAILED/timeout)."""
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            resp = self._client.get_memory(memoryId=memory_id)
+            mem = resp.get("memory") or {}
+            status = mem.get("status")
+            if status == "ACTIVE":
+                return mem
+            if status == "FAILED":
+                reason = mem.get("failureReason") or "Unknown failure reason"
+                raise RuntimeError(f"AgentCore Memory {memory_id!r} entered FAILED state: {reason}")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Timed out waiting for AgentCore Memory {memory_id!r} to become ACTIVE "
+                    f"(last status: {status!r})."
+                )
+            logger.info("Memory %s status=%s; polling again in %.1fs", memory_id, status, poll_interval_seconds)
+            time.sleep(poll_interval_seconds)
+
+    def ensure_memory(
+        self,
+        *,
+        wait: bool = True,
+        reuse_existing: bool = True,
+        client_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently provision (or reuse) the configured AgentCore Memory resource."""
+        if reuse_existing:
+            existing = self.find_existing_by_name(self.config.memory_name)
+            if existing is not None:
+                logger.info(
+                    "Reusing existing AgentCore Memory %s (id=%s, status=%s)",
+                    existing.get("name"),
+                    existing.get("id"),
+                    existing.get("status"),
+                )
+                if wait and existing.get("status") != "ACTIVE":
+                    return self.wait_until_active(existing["id"])
+                return existing
+
+        payload = build_create_memory_payload(self.config)
+        payload["clientToken"] = client_token or str(uuid.uuid4())
+        resp = self._client.create_memory(**payload)
+        mem = resp.get("memory") or {}
+        mem_id = mem.get("id")
+        if not mem_id:
+            raise RuntimeError(f"Unexpected CreateMemory response (missing memory.id): {resp}")
+        if wait and mem.get("status") != "ACTIVE":
+            return self.wait_until_active(mem_id)
+        return mem

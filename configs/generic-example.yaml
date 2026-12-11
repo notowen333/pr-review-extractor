@@ -1,0 +1,42 @@
+# Generic template for extracting historical PR review knowledge from any GitHub repo.
+
+repo: owner/repository
+
+scrape:
+  states: [MERGED, CLOSED]
+  max_prs: 200
+  since: null
+  skip_drafts: true
+  include_issue_comments: true
+  cache_dir: .cache/pr-review-extractor
+
+trust:
+  min_author_trust: 0.45
+  core_maintainer_threshold: 0.78
+  maintainer_threshold: 0.60
+  require_allowlist: false
+  users: {}
+  exclude_users: []
+
+weighting:
+  min_final_weight: 0.30
+  min_handwritten_score: 0.35
+  min_prose_words: 8
+  recency_half_life_days: 540
+
+memory:
+  memory_name: repo_pr_review_knowledge
+  region: us-west-2
+  strategy_mode: custom
+  memory_execution_role_arn: null
+  event_expiry_duration_days: 365
+  enable_semantic_strategy: true
+  enable_preference_strategy: true
+  enable_episodic_strategy: true
+  enable_metadata_schema: true
+  namespace_prefix: /review-knowledge
+
+ingestion:
+  max_units_per_pr: 15
+  max_event_chars: 18000
+  rate_limit_delay_seconds: 0.2

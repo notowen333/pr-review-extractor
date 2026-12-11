@@ -1,0 +1,95 @@
+# Tailored historical PR review extraction profile for strands-agents/harness-SDK
+# Copy and adapt this file for any other GitHub repository.
+
+repo: strands-agents/harness-SDK
+
+scrape:
+  states:
+    - MERGED
+    - CLOSED
+  max_prs: 300
+  # Optional ISO date cutoff (leave null to scan full history up to max_prs)
+  since: null
+  until: null
+  skip_drafts: true
+  include_issue_comments: true
+  max_diff_hunk_chars: 1400
+  cache_dir: .cache/pr-review-extractor
+
+trust:
+  # Hybrid model: auto-computes trust from GitHub association, merge authority,
+  # CODEOWNERS, commit count, and review history, with optional manual overrides below.
+  min_author_trust: 0.45
+  core_maintainer_threshold: 0.78
+  maintainer_threshold: 0.60
+  require_allowlist: false
+  signal_weights:
+    association: 0.35
+    merge_authority: 0.25
+    codeowners: 0.15
+    commit_activity: 0.15
+    review_activity: 0.10
+  # Optional manual overrides (uncomment and customize after running `score` once):
+  users: {}
+  #   alice:
+  #     tier: core_maintainer
+  #     weight: 0.98
+  #     note: "Lead SDK maintainer"
+  exclude_users: []
+  extra_bot_patterns:
+    - "^strands-.*bot$"
+
+weighting:
+  # Dual-axis weighting: Author Trust x Hand-Written Feedback Quality x Context Multipliers
+  min_final_weight: 0.30
+  min_handwritten_score: 0.35
+  min_prose_words: 8
+  author_weight_exponent: 1.0
+  handwritten_weight_exponent: 1.0
+  codeowner_path_boost: 1.15
+  changes_requested_boost: 1.20
+  inline_comment_boost: 1.10
+  thread_discussion_boost: 1.08
+  issue_comment_multiplier: 0.80
+  recency_half_life_days: 540
+  recency_floor: 0.70
+  include_pr_author_context_replies: true
+  boilerplate_repeat_threshold: 3
+
+memory:
+  # Must match ^[a-zA-Z][a-zA-Z0-9_]{0,47}$
+  memory_name: strands_harness_sdk_pr_reviews
+  description: >
+    Historical pull request review knowledge for strands-agents/harness-SDK,
+    extracted from trusted maintainers and weighted by author authority and
+    hand-written review substance.
+  region: us-west-2
+  # Use "custom" for domain-tuned extraction/consolidation/reflection prompts (requires memory_execution_role_arn),
+  # or "builtin" for zero-IAM-role quickstart.
+  strategy_mode: custom
+  memory_execution_role_arn: null
+  event_expiry_duration_days: 365
+  record_expiry_days: null
+  extraction_model_id: us.anthropic.claude-3-7-sonnet-20250219-v1:0
+  consolidation_model_id: us.anthropic.claude-3-7-sonnet-20250219-v1:0
+  reflection_model_id: us.anthropic.claude-3-7-sonnet-20250219-v1:0
+  enable_semantic_strategy: true
+  enable_preference_strategy: true
+  enable_episodic_strategy: true
+  enable_metadata_schema: true
+  namespace_prefix: /review-knowledge
+  domain_context: >
+    Pull request code reviews for the strands-agents/harness-SDK agent harness SDK,
+    covering SDK public API ergonomics, tool/agent lifecycle invariants, async/streaming
+    correctness, error handling, typing, backwards compatibility, and test rigor.
+  tags:
+    Domain: PRReviewKnowledge
+    Repository: strands-agents/harness-SDK
+    ManagedBy: pr-review-extractor
+
+ingestion:
+  max_units_per_pr: 15
+  max_prs_to_ingest: null
+  max_event_chars: 18000
+  actor_id_override: null
+  rate_limit_delay_seconds: 0.2
