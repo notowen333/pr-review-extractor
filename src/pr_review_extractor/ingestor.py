@@ -388,9 +388,10 @@ class AgentCoreReviewIngestor:
         next_token: str | None = None
 
         while len(records) < max_records:
+            ns_key = "namespacePath" if strategy == "all" else "namespace"
             kwargs: dict[str, Any] = {
                 "memoryId": self.memory_id,
-                "namespace": namespace,
+                ns_key: namespace,
                 "maxResults": min(50, max_records - len(records)),
             }
             if filters:
@@ -434,9 +435,10 @@ class AgentCoreReviewIngestor:
         if filters:
             search_criteria["metadataFilters"] = filters
 
+        ns_key = "namespacePath" if strategy == "all" else "namespace"
         resp = self._client.retrieve_memory_records(
             memoryId=self.memory_id,
-            namespace=namespace,
             searchCriteria=search_criteria,
+            **{ns_key: namespace},
         )
         return list(resp.get("memoryRecordSummaries") or [])
