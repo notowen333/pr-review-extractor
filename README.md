@@ -4,11 +4,23 @@ Extracts historical PR review knowledge from trusted GitHub maintainers into an 
 
 One-shot historical pass only (no webhook/streaming ingestion yet).
 
-## How It Works
+## Ingestion Architecture & Rules
 
-1. **Scrape** historical `MERGED`/`CLOSED` PRs, inline diff threads, `CODEOWNERS`, and contributor stats from GitHub (`scrape`).
-2. **Filter & weight** comments by **author trust** (maintainer signals + YAML overrides) × **hand-written substance** (Stage-1 heuristics + optional Stage-2 **Strands Decider v2** on SageMaker) (`score`).
-3. **Provision & ingest** into a domain-configured AgentCore Memory (`setup-memory`, `ingest`) under `actorId = repo:<owner>/<repo>`.
+```mermaid
+flowchart LR
+    GH["GitHub Historical PRs\n(MERGED/CLOSED + CODEOWNERS)"] --> S1["Stage 1: Trust & $0 Filter\n(bots, untrusted, LGTM, macros)"]
+    S1 --> S2["Stage 2: Strands Decider v2\n(optional ephemeral JumpStart)"]
+    S2 --> W["Dual Weighting\n(author x handwritten x context)"]
+    W --> EV["PR Session Shaping\n(ASSISTANT=diff, USER=maintainer)"]
+    EV --> AC["AgentCore Memory\n(create_event -> custom strategies)"]
+```
+
+**Ingestion rules:**
+- **Who gets in:** Only non-bot contributors with `author_weight >= 0.45` (from `authorAssociation`, `mergedBy`, `CODEOWNERS`, commits, reviews, or `trust.users` overrides). PR self-comments are never standalone units—only kept as reply context inside a trusted reviewer's thread.
+- **What gets dropped:** Draft PRs, empty/LGTM/emoji approvals, slash/bot commands, comments repeated verbatim across ≥3 PRs, and—when Stage-2 Decider is off—pure ```` ```suggestion ```` blocks/code dumps/AI templates below `min_handwritten_score` (`0.35`). With Stage-2 Decider on, terse comments pass Stage 1 and are kept/dropped by calibrated Decider probabilities (`generalizable`, `handwritten`, `ephemeral_noise`).
+- **Weighting & cutoff:** `combined_weight = author_weight × handwritten_score × boosts` (`CHANGES_REQUESTED`, inline diff, `CODEOWNER` path match, multi-turn thread, mild recency decay). Units below `min_final_weight` (`0.30`) are dropped; survivors are ranked highest-weight first.
+- **Event shaping & idempotency:** Grouped per PR (`actorId = repo:<owner>/<repo>`, `sessionId = pr-<N>`, capped at `15` units/PR and chunked at `18k` chars). Each turn pairs `ASSISTANT` (PR diff context) with `USER` (trusted maintainer comment + `[REVIEW_METADATA ...]` weight header) and uses a deterministic `clientToken` so re-runs don't duplicate events.
+- **Memory extraction:** AgentCore's custom prompts weight `core_maintainer` / high `COMBINED_WEIGHT` feedback as authoritative, resolve conflicts by authority then recency, and tag records with `combined_weight`, `trust_tier`, `polarity`, and `review_area`.
 
 ## Downstream Access Patterns
 
