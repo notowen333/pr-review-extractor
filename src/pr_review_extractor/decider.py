@@ -23,6 +23,10 @@ from pr_review_extractor.models import DeciderAssessment
 
 logger = logging.getLogger(__name__)
 
+MIN_GENERALIZABLE_PROB = 0.50
+MIN_HANDWRITTEN_PROB = 0.45
+NOISE_REJECT_CONFIDENCE = 0.55
+
 SUBSTANCE_WEIGHTS: dict[str, float] = {
     "authoritative_rule": 1.00,
     "substantive_guidance": 0.78,
@@ -158,11 +162,11 @@ def parse_decider_response(
     combined = round(min(1.0, max(0.0, 0.50 * hw_prob + 0.35 * substance_score + 0.15 * gen_prob)), 4)
 
     rejection_reason: str | None = None
-    if category == "ephemeral_noise" and cat_conf >= config.noise_reject_confidence:
+    if category == "ephemeral_noise" and cat_conf >= NOISE_REJECT_CONFIDENCE:
         rejection_reason = "decider_ephemeral_noise"
-    elif gen_prob < config.min_generalizable_prob:
+    elif gen_prob < MIN_GENERALIZABLE_PROB:
         rejection_reason = "decider_not_generalizable"
-    elif hw_prob < config.min_handwritten_prob:
+    elif hw_prob < MIN_HANDWRITTEN_PROB:
         rejection_reason = "decider_not_handwritten"
 
     latency = raw.get("latency_ms")

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator
 
 MEMORY_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,47}$")
 
@@ -21,53 +21,11 @@ class UserTrustOverride(BaseModel):
     note: str = ""
 
 
-class TrustSignalWeights(BaseModel):
-    """Relative weights of automatic GitHub signals used to compute author trust."""
-
-    association: float = Field(default=0.35, ge=0.0)
-    merge_authority: float = Field(default=0.25, ge=0.0)
-    codeowners: float = Field(default=0.15, ge=0.0)
-    commit_activity: float = Field(default=0.15, ge=0.0)
-    review_activity: float = Field(default=0.10, ge=0.0)
-
-    @model_validator(mode="after")
-    def _ensure_positive_total(self) -> TrustSignalWeights:
-        total = (
-            self.association
-            + self.merge_authority
-            + self.codeowners
-            + self.commit_activity
-            + self.review_activity
-        )
-        if total <= 0:
-            raise ValueError("Sum of trust signal weights must be > 0")
-        return self
-
-    def normalized(self) -> TrustSignalWeights:
-        total = (
-            self.association
-            + self.merge_authority
-            + self.codeowners
-            + self.commit_activity
-            + self.review_activity
-        )
-        return TrustSignalWeights(
-            association=self.association / total,
-            merge_authority=self.merge_authority / total,
-            codeowners=self.codeowners / total,
-            commit_activity=self.commit_activity / total,
-            review_activity=self.review_activity / total,
-        )
-
-
 class TrustConfig(BaseModel):
     """Controls how trusted contributors and author weights are determined."""
 
     min_author_trust: float = Field(default=0.45, ge=0.0, le=1.0)
-    core_maintainer_threshold: float = Field(default=0.78, ge=0.0, le=1.0)
-    maintainer_threshold: float = Field(default=0.60, ge=0.0, le=1.0)
     require_allowlist: bool = False
-    signal_weights: TrustSignalWeights = Field(default_factory=TrustSignalWeights)
     users: dict[str, UserTrustOverride] = Field(default_factory=dict)
     exclude_users: list[str] = Field(default_factory=list)
     extra_bot_patterns: list[str] = Field(default_factory=list)
@@ -88,29 +46,19 @@ class TrustConfig(BaseModel):
 
 
 class WeightingConfig(BaseModel):
-    """Controls hand-written feedback detection and combined review weighting."""
+    """Controls review feedback filtering and recency decay."""
 
-    min_final_weight: float = Field(default=0.30, ge=0.0, le=1.0)
-    min_handwritten_score: float = Field(default=0.35, ge=0.0, le=1.0)
-    min_prose_words: int = Field(default=8, ge=1)
-    author_weight_exponent: float = Field(default=1.0, ge=0.2, le=3.0)
-    handwritten_weight_exponent: float = Field(default=1.0, ge=0.2, le=3.0)
-    codeowner_path_boost: float = Field(default=1.15, ge=1.0, le=2.0)
-    changes_requested_boost: float = Field(default=1.20, ge=0.5, le=2.0)
-    inline_comment_boost: float = Field(default=1.10, ge=0.5, le=2.0)
-    thread_discussion_boost: float = Field(default=1.08, ge=1.0, le=2.0)
-    issue_comment_multiplier: float = Field(default=0.80, ge=0.1, le=1.5)
+    min_weight: float = Field(default=0.30, ge=0.0, le=1.0)
     recency_half_life_days: int | None = Field(
         default=540,
         ge=30,
         description="Gentle recency decay half-life in days; set null to disable.",
     )
-    recency_floor: float = Field(default=0.70, ge=0.1, le=1.0)
     include_pr_author_context_replies: bool = True
     boilerplate_repeat_threshold: int = Field(
         default=3,
         ge=2,
-        description="Penalize normalized comments repeated across >= N distinct PRs.",
+        description="Penalize identical comments repeated across >= N distinct PRs.",
     )
 
 
@@ -120,7 +68,11 @@ class ScrapeConfig(BaseModel):
     states: list[Literal["MERGED", "CLOSED", "OPEN"]] = Field(
         default_factory=lambda: ["MERGED", "CLOSED"]
     )
-    max_prs: int = Field(default=250, ge=1, le=10000)
+    max_prs: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional cap on PRs to scrape; null scrapes full history.",
+    )
     since: str | None = Field(
         default=None,
         description="Optional ISO-8601 date/timestamp cutoff (e.g. '2024-01-01').",
@@ -136,6 +88,24 @@ class ScrapeConfig(BaseModel):
     cache_dir: str = ".cache/pr-review-extractor"
 
 
+class DeciderConfig(BaseModel):
+    """Configuration for optional Stage-2 Strands Decider v2 classification on SageMaker."""
+
+    enabled: bool = False
+    mode: Literal["decider", "hybrid"] = "hybrid"
+    region: str = "us-west-2"
+    endpoint_name: str | None = None
+    ephemeral: bool = True
+    jumpstart_model_id: str = "strands-decider-E4B-gemma4-v2"
+    jumpstart_model_version: str = "*"
+    instance_type: str = "ml.g6e.xlarge"
+    sagemaker_execution_role_arn: str | None = None
+    accept_eula: bool = True
+    endpoint_name_prefix: str = "pr-review-decider"
+    max_concurrency: int = Field(default=8, ge=1, le=64)
+    cache_path: str | None = None
+
+
 class AgentCoreMemoryConfig(BaseModel):
     """Configuration for the Amazon Bedrock AgentCore Memory resource."""
 
@@ -149,10 +119,7 @@ class AgentCoreMemoryConfig(BaseModel):
     )
     region: str = "us-west-2"
     strategy_mode: Literal["custom", "builtin"] = "custom"
-    memory_execution_role_arn: str | None = Field(
-        default=None,
-        description="Required when strategy_mode='custom' to allow Bedrock model invocation.",
-    )
+    memory_execution_role_arn: str | None = None
     encryption_key_arn: str | None = None
     event_expiry_duration_days: int = Field(default=365, ge=7, le=3650)
     record_expiry_days: int | None = Field(default=None, ge=1, le=3650)
@@ -199,45 +166,6 @@ class IngestionConfig(BaseModel):
     max_event_chars: int = Field(default=18000, ge=2000, le=100000)
     actor_id_override: str | None = None
     rate_limit_delay_seconds: float = Field(default=0.2, ge=0.0, le=30.0)
-
-
-class DeciderConfig(BaseModel):
-    """Configuration for optional Stage-2 Strands Decider v2 classification on SageMaker."""
-
-    enabled: bool = False
-    mode: Literal["decider", "hybrid"] = Field(
-        default="hybrid",
-        description="'decider' uses calibrated Decider scores directly; 'hybrid' blends Decider (0.75) + heuristics (0.25).",
-    )
-    region: str = "us-west-2"
-    endpoint_name: str | None = Field(
-        default=None,
-        description="Existing SageMaker endpoint name. If null and ephemeral=True, one is created and deleted automatically.",
-    )
-    ephemeral: bool = Field(
-        default=False,
-        description="When True (and endpoint_name is null), deploy a temporary JumpStart endpoint for scoring and delete it on exit.",
-    )
-    jumpstart_model_id: str = Field(
-        default="strands-decider-E4B-gemma4-v2",
-        description="SageMaker JumpStart model ID for ephemeral deployment.",
-    )
-    jumpstart_model_version: str = "*"
-    instance_type: str = "ml.g6e.xlarge"
-    sagemaker_execution_role_arn: str | None = Field(
-        default=None,
-        description="IAM role ARN passed to JumpStartModel when ephemeral=True.",
-    )
-    accept_eula: bool = True
-    endpoint_name_prefix: str = "pr-review-decider"
-    min_generalizable_prob: float = Field(default=0.50, ge=0.0, le=1.0)
-    min_handwritten_prob: float = Field(default=0.45, ge=0.0, le=1.0)
-    noise_reject_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
-    max_concurrency: int = Field(default=8, ge=1, le=64)
-    cache_path: str | None = Field(
-        default=None,
-        description="Optional JSON cache for Decider results so threshold tuning doesn't re-invoke SageMaker.",
-    )
 
 
 class ExtractorConfig(BaseModel):

@@ -29,7 +29,7 @@ def test_handwritten_assessment_penalizes_pure_suggestion_and_ai_templates() -> 
     pure_suggestion = "```suggestion\nreturn value or default\n```"
     sugg_res = assess_handwritten_feedback(pure_suggestion, wcfg)
     assert sugg_res.is_pure_suggestion is True
-    assert sugg_res.score < wcfg.min_handwritten_score
+    assert sugg_res.score < 0.30
 
     ai_review = (
         "<!-- walkthrough -->\n"

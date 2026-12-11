@@ -92,12 +92,24 @@ def _log_normalize(value: int, max_value: int) -> float:
     return min(1.0, math.log1p(value) / math.log1p(max_value))
 
 
-def _tier_from_weight(weight: float, config: TrustConfig, trusted: bool) -> TrustTier:
+CORE_MAINTAINER_THRESHOLD = 0.78
+MAINTAINER_THRESHOLD = 0.60
+
+SIGNAL_WEIGHTS = {
+    "association": 0.35,
+    "merge_authority": 0.25,
+    "codeowners": 0.15,
+    "commit_activity": 0.15,
+    "review_activity": 0.10,
+}
+
+
+def _tier_from_weight(weight: float, trusted: bool) -> TrustTier:
     if not trusted:
         return "untrusted"
-    if weight >= config.core_maintainer_threshold:
+    if weight >= CORE_MAINTAINER_THRESHOLD:
         return "core_maintainer"
-    if weight >= config.maintainer_threshold:
+    if weight >= MAINTAINER_THRESHOLD:
         return "maintainer"
     return "trusted_contributor"
 
@@ -198,7 +210,6 @@ def score_contributors(
         default=0,
     )
 
-    weights = config.signal_weights.normalized()
     excluded_set = set(config.exclude_users)
     profiles: dict[str, ContributorTrustProfile] = {}
 
@@ -249,11 +260,11 @@ def score_contributors(
         review_sig = _log_normalize(st.reviews_given + st.changes_requested_given, max_reviews)
 
         auto_score = (
-            weights.association * assoc_sig
-            + weights.merge_authority * merge_sig
-            + weights.codeowners * codeowners_sig
-            + weights.commit_activity * commit_sig
-            + weights.review_activity * review_sig
+            SIGNAL_WEIGHTS["association"] * assoc_sig
+            + SIGNAL_WEIGHTS["merge_authority"] * merge_sig
+            + SIGNAL_WEIGHTS["codeowners"] * codeowners_sig
+            + SIGNAL_WEIGHTS["commit_activity"] * commit_sig
+            + SIGNAL_WEIGHTS["review_activity"] * review_sig
         )
         auto_score = round(min(1.0, max(0.0, auto_score)), 4)
 
@@ -284,9 +295,9 @@ def score_contributors(
 
         if explicit_allow and override is not None and override.weight is None:
             if override.tier == "core_maintainer":
-                author_weight = max(author_weight, max(config.core_maintainer_threshold, 0.90))
+                author_weight = max(author_weight, 0.90)
             elif override.tier == "maintainer":
-                author_weight = max(author_weight, max(config.maintainer_threshold, 0.72))
+                author_weight = max(author_weight, 0.72)
             else:
                 author_weight = max(author_weight, config.min_author_trust)
 
@@ -295,7 +306,7 @@ def score_contributors(
         if override is not None and override.tier is not None and trusted:
             tier: TrustTier = override.tier
         else:
-            tier = _tier_from_weight(author_weight, config, trusted)
+            tier = _tier_from_weight(author_weight, trusted)
 
         profiles[login] = ContributorTrustProfile(
             login=login,

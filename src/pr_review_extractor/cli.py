@@ -234,7 +234,8 @@ def scrape_cmd(
         cfg = cfg.model_copy(update={"scrape": cfg.scrape.model_copy(update={"max_prs": max_prs})})
 
     out_path = output or default_cache_path(cfg)
-    console.print(f"Scraping historical PRs from [bold]{cfg.repo}[/bold] (max_prs={cfg.scrape.max_prs})...")
+    limit_str = "all" if cfg.scrape.max_prs is None else str(cfg.scrape.max_prs)
+    console.print(f"Scraping historical PRs from [bold]{cfg.repo}[/bold] (max_prs={limit_str})...")
     with GitHubHistoricalScraper(cfg, token=github_token) as scraper:
         scraped = scraper.scrape()
 

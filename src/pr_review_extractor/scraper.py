@@ -472,8 +472,8 @@ class GitHubHistoricalScraper:
         default_branch = "main"
         cursor: str | None = None
 
-        while len(pull_requests) < max_prs:
-            page_size = min(25, max_prs - len(pull_requests))
+        while max_prs is None or len(pull_requests) < max_prs:
+            page_size = 25 if max_prs is None else min(25, max_prs - len(pull_requests))
             resp = self._request_with_retry(
                 "POST",
                 "/graphql",
@@ -520,7 +520,7 @@ class GitHubHistoricalScraper:
                     reached_before_since = True
                     continue
                 pull_requests.append(pr)
-                if len(pull_requests) >= max_prs:
+                if max_prs is not None and len(pull_requests) >= max_prs:
                     break
 
             page_info = pr_conn.get("pageInfo") or {}

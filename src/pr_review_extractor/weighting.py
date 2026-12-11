@@ -25,6 +25,15 @@ from pr_review_extractor.models import (
 )
 from pr_review_extractor.trust import score_contributors
 
+MIN_PROSE_WORDS = 8
+MIN_HEURISTIC_HANDWRITTEN = 0.35
+CODEOWNER_PATH_BOOST = 1.15
+CHANGES_REQUESTED_BOOST = 1.20
+INLINE_COMMENT_BOOST = 1.10
+THREAD_DISCUSSION_BOOST = 1.08
+ISSUE_COMMENT_MULTIPLIER = 0.80
+RECENCY_FLOOR = 0.70
+
 SUGGESTION_BLOCK_RE = re.compile(r"```suggestion\b.*?```", re.DOTALL | re.IGNORECASE)
 FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -151,7 +160,7 @@ def assess_handwritten_feedback(
         reasons.append("ai_or_template_marker")
 
     # Pure GitHub suggestion block without human rationale
-    is_pure_suggestion = has_suggestion and word_count < config.min_prose_words
+    is_pure_suggestion = has_suggestion and word_count < MIN_PROSE_WORDS
     if is_pure_suggestion:
         reasons.append("pure_suggestion_without_rationale")
 
@@ -173,12 +182,11 @@ def assess_handwritten_feedback(
         )
 
     # Compute base hand-written quality score in [0, 1]
-    # 1. Prose depth (up to 0.45): smooth ramp from min_prose_words to ~85 words
-    if word_count < config.min_prose_words:
-        prose_component = 0.16 * (word_count / max(config.min_prose_words, 1))
+    # 1. Prose depth (up to 0.45): smooth ramp from MIN_PROSE_WORDS to ~85 words
+    if word_count < MIN_PROSE_WORDS:
+        prose_component = 0.16 * (word_count / MIN_PROSE_WORDS)
     else:
-        # Smooth saturating log curve: 8 words -> ~0.22, 25 words -> ~0.33, 60+ words -> ~0.43-0.45
-        prose_component = 0.18 + 0.27 * min(1.0, math.log1p(word_count - config.min_prose_words + 1) / math.log1p(85))
+        prose_component = 0.18 + 0.27 * min(1.0, math.log1p(word_count - MIN_PROSE_WORDS + 1) / math.log1p(85))
 
     # 2. Discourse / multi-sentence structure (up to 0.15)
     if sentence_count >= 3:
@@ -242,7 +250,7 @@ def _recency_multiplier(
         return 1.0
     age_days = max(0.0, (now - event_dt).total_seconds() / 86400.0)
     decay = 0.5 ** (age_days / float(config.recency_half_life_days))
-    return round(config.recency_floor + (1.0 - config.recency_floor) * decay, 4)
+    return round(RECENCY_FLOOR + (1.0 - RECENCY_FLOOR) * decay, 4)
 
 
 def _compute_combined_weight(
@@ -258,28 +266,33 @@ def _compute_combined_weight(
     now: datetime,
     config: WeightingConfig,
 ) -> tuple[float, dict[str, float]]:
-    author_term = author_weight ** config.author_weight_exponent
-    hw_term = handwritten_score ** config.handwritten_weight_exponent
-
     review_state_mult = 1.0
     if review_state == "CHANGES_REQUESTED":
-        review_state_mult = config.changes_requested_boost
+        review_state_mult = CHANGES_REQUESTED_BOOST
     elif review_state == "APPROVED":
         review_state_mult = 0.92
 
-    location_mult = config.inline_comment_boost if is_inline else (
-        config.issue_comment_multiplier if is_issue_comment else 1.0
+    location_mult = INLINE_COMMENT_BOOST if is_inline else (
+        ISSUE_COMMENT_MULTIPLIER if is_issue_comment else 1.0
     )
-    codeowner_mult = config.codeowner_path_boost if codeowner_match else 1.0
-    thread_mult = config.thread_discussion_boost if multi_turn_discussion else 1.0
+    codeowner_mult = CODEOWNER_PATH_BOOST if codeowner_match else 1.0
+    thread_mult = THREAD_DISCUSSION_BOOST if multi_turn_discussion else 1.0
     recency_mult = _recency_multiplier(created_at, now, config)
 
-    raw = author_term * hw_term * review_state_mult * location_mult * codeowner_mult * thread_mult * recency_mult
+    raw = (
+        author_weight
+        * handwritten_score
+        * review_state_mult
+        * location_mult
+        * codeowner_mult
+        * thread_mult
+        * recency_mult
+    )
     combined = round(min(1.0, max(0.0, raw)), 4)
 
     factors = {
-        "author_term": round(author_term, 4),
-        "handwritten_term": round(hw_term, 4),
+        "author_term": round(author_weight, 4),
+        "handwritten_term": round(handwritten_score, 4),
         "review_state_mult": round(review_state_mult, 4),
         "location_mult": round(location_mult, 4),
         "codeowner_mult": round(codeowner_mult, 4),
@@ -411,7 +424,7 @@ def score_repository_reviews(
             if _is_hard_stage1_drop(assessment):
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
-            if decider_client is None and assessment.score < wcfg.min_handwritten_score:
+            if decider_client is None and assessment.score < MIN_HEURISTIC_HANDWRITTEN:
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
 
@@ -492,7 +505,7 @@ def score_repository_reviews(
             if _is_hard_stage1_drop(assessment):
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
-            if decider_client is None and assessment.score < wcfg.min_handwritten_score:
+            if decider_client is None and assessment.score < MIN_HEURISTIC_HANDWRITTEN:
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
 
@@ -561,7 +574,7 @@ def score_repository_reviews(
             if _is_hard_stage1_drop(assessment):
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
-            if decider_client is None and assessment.score < wcfg.min_handwritten_score:
+            if decider_client is None and assessment.score < MIN_HEURISTIC_HANDWRITTEN:
                 dropped_reasons["below_handwritten_threshold"] += 1
                 continue
 
@@ -660,7 +673,7 @@ def score_repository_reviews(
             factors["decider_score"] = decider_res.combined_decider_score
             factors["heuristic_score"] = cand.heuristic.score
 
-        if combined < wcfg.min_final_weight:
+        if combined < wcfg.min_weight:
             dropped_reasons["below_combined_weight"] += 1
             continue
 
