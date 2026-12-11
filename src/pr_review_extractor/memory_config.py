@@ -6,18 +6,17 @@ from typing import Any
 
 from pr_review_extractor.config import AgentCoreMemoryConfig
 
+# AWS AgentCore stringListValidation.allowedValues allows at most 10 entries
 REVIEW_AREA_VALUES: list[str] = [
     "api-design",
     "architecture",
     "async-concurrency",
     "backwards-compatibility",
-    "documentation",
     "error-handling",
     "performance",
     "security",
     "style-naming",
     "testing",
-    "tooling-ci",
     "typing",
 ]
 
@@ -444,7 +443,7 @@ def build_execution_role_policies(
         # Support both cross-region inference profiles (us.*) and foundation model IDs
         if mid.startswith(("us.", "eu.", "ap.", "global.")):
             model_resources.append(
-                f"arn:aws:bedrock:{cfg.region}:{account_id}:inference-profile/{mid}"
+                f"arn:aws:bedrock:*:{account_id}:inference-profile/{mid}"
             )
             base_mid = mid.split(".", 1)[1]
             model_resources.append(f"arn:aws:bedrock:*::foundation-model/{base_mid}")

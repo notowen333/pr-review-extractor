@@ -89,7 +89,7 @@ def test_iam_policy_builder_includes_inference_profile_and_foundation_model() ->
     trust = policies["trust_policy"]["Statement"][0]
     assert trust["Principal"]["Service"] == "bedrock-agentcore.amazonaws.com"
     resources = policies["permissions_policy"]["Statement"][0]["Resource"]
-    assert any(":inference-profile/us.anthropic." in r for r in resources)
+    assert any(":inference-profile/global.anthropic." in r for r in resources)
     assert any(":foundation-model/anthropic." in r for r in resources)
 
 
