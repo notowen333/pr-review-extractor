@@ -48,8 +48,11 @@ DECIDER_QUESTIONS: dict[str, dict[str, Any]] = {
         "type": "noul",
         "instructions": (
             "Is this feedback genuine hand-written human engineering judgment explaining WHY "
-            "something matters (rather than boilerplate, rubber-stamp approval, mechanical "
-            "suggestion without rationale, or copy-pasted AI/linter output)?"
+            "something matters? Answer NO (low probability) for boilerplate, rubber-stamp approvals, "
+            "mechanical suggestions without rationale, linter output, OR AI-ghostwritten reviews posted "
+            "under a human account (e.g., disclaimers like 'prepared/written by an AI agent' or "
+            "'on behalf of @user', collapsible <details> agent review recommendations, structured "
+            "emoji recommendation/assessment scorecards, or polished LLM PR walkthrough summaries)."
         ),
     },
     "knowledge_category": {
@@ -61,7 +64,8 @@ DECIDER_QUESTIONS: dict[str, dict[str, Any]] = {
             "bug_or_pitfall": "subtle bug, race condition, edge case, security flaw, or regression caught in review",
             "ephemeral_noise": (
                 "one-off PR coordination, commit status update, git rebase/merge-main housekeeping, "
-                "PR description test-count updates, scheduling/logistics, or trivial typo"
+                "PR description test-count updates, AI-ghostwritten review summary/scorecard, "
+                "scheduling/logistics, or trivial typo"
             ),
         },
     },
@@ -198,6 +202,8 @@ BEDROCK_DECIDER_SYSTEM_PROMPT = (
     "durable, generalizable engineering knowledge worth storing in repository memory for future PR reviews.\n"
     "Reject: PR-specific status updates ('Done in <sha>', 'I took this PR over'), scheduling/logistics, "
     "git/branch housekeeping ('rebase onto main', 'merge main', updating PR description test counts), "
+    "AI-ghostwritten reviews posted under human accounts ('prepared/written by an AI agent', 'on behalf of @', "
+    "collapsible Agent Review Recommendation scorecards, emoji assessment headers), "
     "merge-conflict chatter, non-committal remarks, or one-off typo fixes.\n"
     "Keep: durable architectural invariants, cross-SDK parity rules, subtle bug/race-condition pitfalls, "
     "maintainer style/testing conventions, and explicit anti-nitpick waivers ('don't abstract this', "

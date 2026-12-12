@@ -35,10 +35,15 @@ def test_handwritten_assessment_filters_boilerplate_and_commands() -> None:
         res = assess_handwritten_feedback(noise, wcfg)
         assert res.score == 0.0, f"Expected 0.0 for {noise!r}, got {res.score}"
 
-    ghost = "<!-- ops-week-review --> Review result, prepared by an AI agent of the team on behalf of @dev."
-    ghost_res = assess_handwritten_feedback(ghost, wcfg)
-    assert ghost_res.is_ai_or_templated is True
-    assert ghost_res.score < 0.25
+    for ghost in (
+        "<!-- ops-week-review --> Review result, prepared by an AI agent of the team on behalf of @dev.",
+        "True: the timer starts in `_execute`. This reply is written by an AI agent of the team on behalf of @dev.",
+        "<details><summary>Agent Review Recommendation: Merge</summary>\n### ✅ **Recommendation: Merge**\nLooks great!",
+        "> **Assessment**: Request Changes (re-review of `35ecead`)\n> ⚠️ The force-push dropped work.",
+    ):
+        ghost_res = assess_handwritten_feedback(ghost, wcfg)
+        assert ghost_res.is_ai_or_templated is True, f"Missed ghostwritten sample: {ghost!r}"
+        assert ghost_res.score < 0.25
 
 
 def test_handwritten_assessment_penalizes_pure_suggestion_and_ai_templates() -> None:
