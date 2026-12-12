@@ -82,7 +82,7 @@ AI_TEMPLATE_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"<!--\s*ops-week-review\b", re.IGNORECASE),
     re.compile(r"agent review recommendation\b", re.IGNORECASE),
     re.compile(r"###\s*(?:✅|❌|⚠️)\s*\*\*recommendation:", re.IGNORECASE),
-    re.compile(r"^\s*>\s*\*\*assessment\*\*:\s*(?:request changes|approve|comment)\b", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"^\s*(?:>\s*)?\*\*assessment\*\*:\s*(?:request changes|approve|comment)\b", re.IGNORECASE | re.MULTILINE),
     re.compile(r"🤖\s*generated\b", re.IGNORECASE),
     re.compile(r"summary by (?:coderabbit|copilot|ai|sourcery|ellipsis|greptile)", re.IGNORECASE),
     re.compile(r"<!--\s*(?:walkthrough|auto-generated|coderabbit|copilot|summary)", re.IGNORECASE),
