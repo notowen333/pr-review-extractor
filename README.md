@@ -9,7 +9,7 @@ One-shot historical pass only (no webhook/streaming ingestion yet).
 ```mermaid
 flowchart LR
     GH["GitHub Historical PRs\n(MERGED/CLOSED + CODEOWNERS)"] --> S1["Stage 1: Trust & $0 Filter\n(bots, untrusted, LGTM, macros)"]
-    S1 --> S2["Stage 2: Strands Decider v2\n(optional ephemeral JumpStart)"]
+    S1 --> S2["Stage 2: Decider Classifier\n(Bedrock Haiku 4.5 or Strands Decider v2)"]
     S2 --> W["Dual Weighting\n(author x handwritten x context)"]
     W --> EV["PR Session Shaping\n(ASSISTANT=diff, USER=maintainer)"]
     EV --> AC["AgentCore Memory\n(create_event -> custom strategies)"]
@@ -54,20 +54,22 @@ Or run end-to-end: `uv run pr-review-extractor run -c configs/harness-sdk.yaml -
 
 ## Reference Details
 
-### Using Strands Decider v2 (Stage-2 Classifier)
+### Stage-2 Decider Providers (Bedrock Haiku 4.5 vs. SageMaker Strands Decider v2)
 
-Heuristics drop obvious noise for $0 (bots, untrusted authors, LGTM/commands, repeated macros); Stage-2 Strands Decider v2 catches terse high-value comments and rejects verbose PR trivia using calibrated probabilities (cached locally).
+Heuristics drop obvious noise for $0 (bots, untrusted authors, LGTM/commands, repeated macros); Stage 2 catches terse high-value comments and rejects verbose PR trivia (results are cached locally).
 
 ```bash
-# Ephemeral JumpStart endpoint (auto-creates, scores, deletes endpoint/config/model on exit or Ctrl+C)
+# Default: serverless Bedrock Claude Haiku 4.5 (0s cold start, pennies per 1,000 PRs)
+uv run pr-review-extractor score -c configs/harness-sdk.yaml
+
+# Heuristics-only (offline, no AWS calls)
+uv run pr-review-extractor score -c configs/harness-sdk.yaml --no-decider
+
+# Optional: SageMaker Strands Decider v2 (existing endpoint or ephemeral JumpStart)
+uv run pr-review-extractor score -c configs/harness-sdk.yaml --decider-endpoint <ENDPOINT_NAME>
 uv sync --extra sagemaker
 uv run pr-review-extractor score -c configs/harness-sdk.yaml \
   --ephemeral-decider --sagemaker-role-arn <SAGEMAKER_ROLE_ARN>
-
-# Or reuse an existing endpoint
-uv run pr-review-extractor score -c configs/harness-sdk.yaml --decider-endpoint <ENDPOINT_NAME>
-
-# Manual safety cleanup if a process was SIGKILLed
 uv run pr-review-extractor decider-cleanup --endpoint <ENDPOINT_NAME> --region us-east-1
 ```
 

@@ -10,6 +10,7 @@ import pytest
 
 from pr_review_extractor.config import DeciderConfig, ExtractorConfig
 from pr_review_extractor.decider import (
+    BedrockDeciderClient,
     StrandsDeciderClient,
     managed_decider_endpoint,
     parse_decider_response,
@@ -248,3 +249,50 @@ def test_stage2_decider_keeps_terse_gold_and_drops_verbose_noise() -> None:
 
     events = prepare_memory_events(report, cfg)
     assert "DECIDER_CATEGORY=bug_or_pitfall" in events[0].payload[1]["conversational"]["content"]["text"]
+
+
+def test_bedrock_decider_client_forced_tool_output_and_cache(tmp_path: Path) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class FakeBedrockRuntime:
+        def converse(self, **kwargs: Any) -> dict[str, Any]:
+            calls.append(kwargs)
+            return {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "toolUse": {
+                                    "toolUseId": "tu-1",
+                                    "name": "record_review_decision",
+                                    "input": {
+                                        "is_generalizable_prob": 0.91,
+                                        "is_handwritten_prob": 0.95,
+                                        "knowledge_category": "architectural_standard",
+                                        "category_confidence": 0.90,
+                                        "substance_score": 0.88,
+                                    },
+                                }
+                            }
+                        ],
+                    }
+                },
+                "metrics": {"latencyMs": 310},
+            }
+
+    cfg = DeciderConfig(enabled=True, provider="bedrock", region="us-east-1")
+    cache_file = tmp_path / "bedrock_cache.json"
+    client = BedrockDeciderClient(cfg, bedrock_client=FakeBedrockRuntime(), cache_path=cache_file)
+
+    res = client.evaluate_batch({"u1": "Keep Python and TS SDKs identical."})
+    assert res["u1"].keep is True
+    assert res["u1"].knowledge_category == "architectural_standard"
+    assert res["u1"].combined_decider_score >= 0.90
+    assert len(calls) == 1
+
+    # Second client hits disk cache without calling Bedrock again
+    client2 = BedrockDeciderClient(cfg, bedrock_client=FakeBedrockRuntime(), cache_path=cache_file)
+    res2 = client2.evaluate_batch({"u1": "Keep Python and TS SDKs identical."})
+    assert res2["u1"].keep is True
+    assert len(calls) == 1

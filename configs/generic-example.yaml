@@ -6,12 +6,10 @@ trust:
   exclude_users: []
 
 decider:
-  enabled: false
+  enabled: true
+  provider: bedrock
   region: us-east-1
-  ephemeral: true
-  jumpstart_model_id: huggingface-decider-strands-decider-e4b-gemma4-v2-2611
-  instance_type: ml.g6.xlarge
-  sagemaker_execution_role_arn: null
+  bedrock_model_id: us.anthropic.claude-haiku-4-5-20251001-v1:0
 
 memory:
   memory_name: repo_pr_review_knowledge

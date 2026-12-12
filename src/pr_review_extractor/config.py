@@ -89,11 +89,13 @@ class ScrapeConfig(BaseModel):
 
 
 class DeciderConfig(BaseModel):
-    """Configuration for optional Stage-2 Strands Decider v2 classification on SageMaker."""
+    """Configuration for Stage-2 review comment classification (Bedrock Haiku or SageMaker Strands Decider)."""
 
     enabled: bool = False
+    provider: Literal["bedrock", "sagemaker"] = "bedrock"
     mode: Literal["decider", "hybrid"] = "hybrid"
     region: str = "us-east-1"
+    bedrock_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     endpoint_name: str | None = None
     ephemeral: bool = True
     jumpstart_model_id: str = "huggingface-decider-strands-decider-e4b-gemma4-v2-2611"

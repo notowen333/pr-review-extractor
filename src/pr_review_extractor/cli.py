@@ -12,6 +12,7 @@ from rich.table import Table
 
 from pr_review_extractor.config import ExtractorConfig, load_config
 from pr_review_extractor.decider import (
+    BedrockDeciderClient,
     StrandsDeciderClient,
     delete_sagemaker_endpoint_resources,
     managed_decider_endpoint,
@@ -75,18 +76,27 @@ def _default_decider_cache_path(cfg: ExtractorConfig) -> Path:
 def _apply_decider_overrides(
     cfg: ExtractorConfig,
     *,
+    use_decider: bool | None = None,
+    decider_provider: str | None = None,
     decider_endpoint: str | None = None,
     ephemeral_decider: bool | None = None,
     sagemaker_role_arn: str | None = None,
 ) -> ExtractorConfig:
     updates: dict[str, object] = {}
+    if use_decider is not None:
+        updates["enabled"] = use_decider
+    if decider_provider is not None:
+        updates["enabled"] = True
+        updates["provider"] = decider_provider
     if decider_endpoint is not None:
         updates["enabled"] = True
+        updates["provider"] = "sagemaker"
         updates["endpoint_name"] = decider_endpoint
     if ephemeral_decider is not None:
         updates["ephemeral"] = ephemeral_decider
         if ephemeral_decider:
             updates["enabled"] = True
+            updates["provider"] = "sagemaker"
     if sagemaker_role_arn is not None:
         updates["sagemaker_execution_role_arn"] = sagemaker_role_arn
     if not updates:
@@ -99,6 +109,15 @@ def _score_with_optional_decider(scraped: Any, cfg: ExtractorConfig) -> ScoringR
         return score_repository_reviews(scraped, cfg)
 
     cache_path = cfg.decider.cache_path or str(_default_decider_cache_path(cfg))
+
+    if cfg.decider.provider == "bedrock":
+        console.print(
+            f"Scoring candidates with Bedrock decider [bold]{cfg.decider.bedrock_model_id}[/bold] "
+            f"(region={cfg.decider.region})..."
+        )
+        client = BedrockDeciderClient(cfg.decider, cache_path=cache_path)
+        return score_repository_reviews(scraped, cfg, decider_client=client)
+
     if cfg.decider.ephemeral and not cfg.decider.endpoint_name:
         console.print(
             f"[bold cyan]Deploying ephemeral Strands Decider v2 endpoint[/bold cyan] "
@@ -253,6 +272,8 @@ def score_cmd(
     repo: Annotated[str | None, typer.Option("--repo", help="Override owner/repo.")] = None,
     input_path: Annotated[Path | None, typer.Option("--input", "-i", help="Scraped JSON snapshot path.")] = None,
     output: Annotated[Path | None, typer.Option("--output", "-o", help="Scored report JSON output path.")] = None,
+    use_decider: Annotated[bool | None, typer.Option("--decider/--no-decider", help="Enable or disable Stage-2 classifier.")] = None,
+    decider_provider: Annotated[str | None, typer.Option("--decider-provider", help="bedrock | sagemaker")] = None,
     decider_endpoint: Annotated[str | None, typer.Option("--decider-endpoint", help="Existing Strands Decider SageMaker endpoint name.")] = None,
     ephemeral_decider: Annotated[bool | None, typer.Option("--ephemeral-decider/--no-ephemeral-decider", help="Auto-deploy and delete a temporary JumpStart Decider endpoint for this run.")] = None,
     sagemaker_role_arn: Annotated[str | None, typer.Option("--sagemaker-role-arn", help="SageMaker execution role ARN for ephemeral JumpStart deployment.")] = None,
@@ -262,6 +283,8 @@ def score_cmd(
     cfg = _load_cfg(config, repo=repo)
     cfg = _apply_decider_overrides(
         cfg,
+        use_decider=use_decider,
+        decider_provider=decider_provider,
         decider_endpoint=decider_endpoint,
         ephemeral_decider=ephemeral_decider,
         sagemaker_role_arn=sagemaker_role_arn,
@@ -396,6 +419,8 @@ def run_cmd(
     region: Annotated[str | None, typer.Option("--region", help="Override AWS region.")] = None,
     role_arn: Annotated[str | None, typer.Option("--role-arn", help="Override memoryExecutionRoleArn.")] = None,
     memory_id: Annotated[str | None, typer.Option("--memory-id", help="Use an existing AgentCore Memory ID.")] = None,
+    use_decider: Annotated[bool | None, typer.Option("--decider/--no-decider", help="Enable or disable Stage-2 classifier.")] = None,
+    decider_provider: Annotated[str | None, typer.Option("--decider-provider", help="bedrock | sagemaker")] = None,
     decider_endpoint: Annotated[str | None, typer.Option("--decider-endpoint", help="Existing Strands Decider SageMaker endpoint name.")] = None,
     ephemeral_decider: Annotated[bool | None, typer.Option("--ephemeral-decider/--no-ephemeral-decider", help="Auto-deploy and delete a temporary JumpStart Decider endpoint.")] = None,
     sagemaker_role_arn: Annotated[str | None, typer.Option("--sagemaker-role-arn", help="SageMaker execution role ARN for ephemeral JumpStart deployment.")] = None,
@@ -407,6 +432,8 @@ def run_cmd(
     cfg = _load_cfg(config, repo=repo, region=region, role_arn=role_arn)
     cfg = _apply_decider_overrides(
         cfg,
+        use_decider=use_decider,
+        decider_provider=decider_provider,
         decider_endpoint=decider_endpoint,
         ephemeral_decider=ephemeral_decider,
         sagemaker_role_arn=sagemaker_role_arn,

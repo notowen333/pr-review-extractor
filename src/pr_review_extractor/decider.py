@@ -189,6 +189,198 @@ def parse_decider_response(
     )
 
 
+BEDROCK_DECIDER_SYSTEM_PROMPT = (
+    "You are a strict code-review knowledge classifier. Given a historical GitHub pull request "
+    "review comment (with diff context and reviewer trust tier), decide whether it contains "
+    "durable, generalizable engineering knowledge worth storing in repository memory for future PR reviews.\n"
+    "Reject: PR-specific status updates ('Done in <sha>', 'I took this PR over'), scheduling/logistics, "
+    "merge-conflict chatter, non-committal remarks, or one-off typo fixes.\n"
+    "Keep: durable architectural invariants, cross-SDK parity rules, subtle bug/race-condition pitfalls, "
+    "maintainer style/testing conventions, and explicit anti-nitpick waivers ('don't abstract this', "
+    "'intentional tradeoff').\n"
+    "Always call the `record_review_decision` tool with calibrated 0.0-1.0 scores."
+)
+
+BEDROCK_DECIDER_TOOL_SPEC: dict[str, Any] = {
+    "toolSpec": {
+        "name": "record_review_decision",
+        "description": "Record structured classification scores for a PR review comment.",
+        "inputSchema": {
+            "json": {
+                "type": "object",
+                "required": [
+                    "is_generalizable_prob",
+                    "is_handwritten_prob",
+                    "knowledge_category",
+                    "category_confidence",
+                    "substance_score",
+                ],
+                "properties": {
+                    "is_generalizable_prob": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "description": "Probability (0.0-1.0) that this comment contains durable guidance useful for FUTURE PRs.",
+                    },
+                    "is_handwritten_prob": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "description": "Probability (0.0-1.0) that this is genuine hand-written human engineering judgment.",
+                    },
+                    "knowledge_category": {
+                        "type": "string",
+                        "enum": [
+                            "architectural_standard",
+                            "maintainer_preference",
+                            "bug_or_pitfall",
+                            "ephemeral_noise",
+                        ],
+                    },
+                    "category_confidence": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                    },
+                    "substance_score": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "description": "Engineering depth and reusability from 0.0 (no value) to 1.0 (authoritative rule/critical bug).",
+                    },
+                },
+            }
+        },
+    }
+}
+
+
+class BedrockDeciderClient:
+    """Serverless Stage-2 review classifier backed by Bedrock Converse (e.g. Claude Haiku 4.5)."""
+
+    def __init__(
+        self,
+        config: DeciderConfig,
+        *,
+        bedrock_client: Any | None = None,
+        cache_path: str | Path | None = None,
+    ) -> None:
+        self.config = config
+        self.model_id = config.bedrock_model_id
+        self._bedrock = bedrock_client or boto3.client(
+            "bedrock-runtime",
+            region_name=config.region,
+        )
+        self._cache_path = Path(cache_path) if cache_path else (
+            Path(config.cache_path) if config.cache_path else None
+        )
+        self._lock = threading.Lock()
+        self._cache: dict[str, dict[str, Any]] = self._load_cache()
+
+    def _load_cache(self) -> dict[str, dict[str, Any]]:
+        if not self._cache_path or not self._cache_path.exists():
+            return {}
+        try:
+            data = json.loads(self._cache_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def save_cache(self) -> None:
+        if not self._cache_path:
+            return
+        self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._cache_path.write_text(json.dumps(self._cache, indent=2), encoding="utf-8")
+
+    def _state_hash(self, state: str) -> str:
+        raw = f"{self.model_id}\n{state}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    def _parse_tool_input(self, tool_input: dict[str, Any], latency_ms: float | None = None) -> DeciderAssessment:
+        gen_prob = float(min(1.0, max(0.0, tool_input.get("is_generalizable_prob", 0.0))))
+        hw_prob = float(min(1.0, max(0.0, tool_input.get("is_handwritten_prob", 0.0))))
+        category = str(tool_input.get("knowledge_category") or "ephemeral_noise")
+        cat_conf = float(min(1.0, max(0.0, tool_input.get("category_confidence", 0.75))))
+        substance = float(min(1.0, max(0.0, tool_input.get("substance_score", 0.0))))
+
+        idx = min(len(SUBSTANCE_CRITERIA) - 1, round(substance * (len(SUBSTANCE_CRITERIA) - 1)))
+        combined = round(min(1.0, max(0.0, 0.45 * hw_prob + 0.35 * substance + 0.20 * gen_prob)), 4)
+
+        rejection_reason: str | None = None
+        if category == "ephemeral_noise" and cat_conf >= NOISE_REJECT_CONFIDENCE:
+            rejection_reason = "decider_ephemeral_noise"
+        elif gen_prob < MIN_GENERALIZABLE_PROB:
+            rejection_reason = "decider_not_generalizable"
+        elif hw_prob < MIN_HANDWRITTEN_PROB:
+            rejection_reason = "decider_not_handwritten"
+
+        return DeciderAssessment(
+            keep=rejection_reason is None,
+            generalizable_prob=round(gen_prob, 4),
+            handwritten_prob=round(hw_prob, 4),
+            substance_score=round(substance, 4),
+            combined_decider_score=combined,
+            knowledge_category=category,
+            category_confidence=round(cat_conf, 4),
+            substance_level=SUBSTANCE_CRITERIA[idx],
+            model=self.model_id,
+            latency_ms=latency_ms,
+            rejection_reason=rejection_reason,
+        )
+
+    def evaluate_state(self, state: str) -> DeciderAssessment:
+        """Evaluate a single formatted review state via Bedrock Converse forced tool-use."""
+        key = self._state_hash(state)
+        with self._lock:
+            cached = self._cache.get(key)
+        if cached is not None:
+            return self._parse_tool_input(cached)
+
+        resp = self._bedrock.converse(
+            modelId=self.model_id,
+            system=[{"text": BEDROCK_DECIDER_SYSTEM_PROMPT}],
+            messages=[{"role": "user", "content": [{"text": state}]}],
+            inferenceConfig={"temperature": 0.0, "maxTokens": 256},
+            toolConfig={
+                "tools": [BEDROCK_DECIDER_TOOL_SPEC],
+                "toolChoice": {"tool": {"name": "record_review_decision"}},
+            },
+        )
+        content_blocks = ((resp.get("output") or {}).get("message") or {}).get("content") or []
+        tool_input: dict[str, Any] = {}
+        for block in content_blocks:
+            tu = block.get("toolUse")
+            if tu and tu.get("name") == "record_review_decision":
+                tool_input = dict(tu.get("input") or {})
+                break
+        latency = (resp.get("metrics") or {}).get("latencyMs")
+
+        with self._lock:
+            self._cache[key] = tool_input
+        return self._parse_tool_input(
+            tool_input,
+            latency_ms=float(latency) if isinstance(latency, (int, float)) else None,
+        )
+
+    def evaluate_batch(self, states: dict[str, str]) -> dict[str, DeciderAssessment]:
+        """Concurrently evaluate a mapping of {unit_id: state_text} and persist cache."""
+        if not states:
+            return {}
+        results: dict[str, DeciderAssessment] = {}
+        workers = min(self.config.max_concurrency, len(states))
+        if workers <= 1:
+            for uid, st in states.items():
+                results[uid] = self.evaluate_state(st)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {uid: pool.submit(self.evaluate_state, st) for uid, st in states.items()}
+                for uid, fut in futures.items():
+                    results[uid] = fut.result()
+        self.save_cache()
+        return results
+
+
 class StrandsDeciderClient:
     """Invokes a Strands Decider v2 SageMaker endpoint with optional local disk caching."""
 

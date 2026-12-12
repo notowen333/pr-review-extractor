@@ -83,7 +83,7 @@ def test_cli_score_and_ingest_dry_run_from_cache(tmp_path: Path) -> None:
 
     score_res = runner.invoke(
         app,
-        ["score", "-c", str(HARNESS_CONFIG), "-i", str(scraped_file), "-o", str(report_file)],
+        ["score", "-c", str(HARNESS_CONFIG), "--no-decider", "-i", str(scraped_file), "-o", str(report_file)],
     )
     assert score_res.exit_code == 0, score_res.output
     assert report_file.exists()
