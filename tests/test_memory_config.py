@@ -42,6 +42,15 @@ def test_custom_memory_payload_matches_botocore_schema() -> None:
     assert indexed["review_area"] == "STRINGLIST"
     assert indexed["sdk_language"] == "STRINGLIST"
 
+    # Both consolidation prompts must guard against grab-bag merges and share the PR_DATE/senior tie-breaker
+    for strat in default_payload["memoryStrategies"]:
+        conf = strat["customMemoryStrategy"]["configuration"]
+        override = conf.get("semanticOverride") or conf.get("userPreferenceOverride")
+        cons_prompt = override["consolidation"]["appendToPrompt"]
+        assert "umbrella/grab-bag" in cons_prompt
+        assert "PR_DATE" in cons_prompt
+        assert "senior" in cons_prompt
+
     # Opt-in episodic strategy also validates cleanly
     full_cfg = default_cfg.model_copy(update={"enable_episodic_strategy": True})
     full_payload = build_create_memory_payload(full_cfg)

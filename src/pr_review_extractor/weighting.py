@@ -680,6 +680,11 @@ def score_repository_reviews(
         else:
             effective_hw = cand.heuristic.score
 
+        tier_bar = wcfg.tier_min_quality.get(cand.trust_tier, 0.0)
+        if effective_hw < tier_bar:
+            dropped_reasons[f"below_tier_quality_gate:{cand.trust_tier}"] += 1
+            continue
+
         combined, factors = _compute_combined_weight(
             author_weight=cand.author_weight,
             handwritten_score=effective_hw,

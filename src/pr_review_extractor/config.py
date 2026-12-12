@@ -49,6 +49,18 @@ class WeightingConfig(BaseModel):
     """Controls review feedback filtering and recency decay."""
 
     min_weight: float = Field(default=0.30, ge=0.0, le=1.0)
+    tier_min_quality: dict[str, float] = Field(
+        default_factory=lambda: {
+            "senior": 0.67,
+            "high_volume": 0.72,
+            "team": 0.79,
+        },
+        description=(
+            "Write-time admission bar on handwritten/decider quality score per trust tier. "
+            "Senior feedback enters more easily (~top 80%) while team feedback requires a higher "
+            "bar (~top third), so senior rules naturally dominate retrieval without read-time hacks."
+        ),
+    )
     recency_half_life_days: int | None = Field(
         default=540,
         ge=30,

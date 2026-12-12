@@ -72,12 +72,14 @@ def _semantic_consolidation_prompt() -> str:
         "Consolidate extracted PR review standards into a tight, non-redundant repository playbook "
         "(aiming for crisp, atomic rules rather than verbose paragraphs).\n"
         "Consolidation & conflict rules:\n"
-        "1. Aggressively merge overlapping rules into one canonical '[RULE] ... When: ... Why: ...' entry, "
-        "preserving important exceptions and generalizing one-off PR helper names.\n"
+        "1. Merge ONLY overlapping rules on the SAME narrow topic into one canonical "
+        "'[RULE] ... When: ... Why: ...' entry; NEVER lump multiple unrelated rules into a broad "
+        "umbrella/grab-bag record. Preserve important exceptions and generalize one-off PR helper names.\n"
         "2. Prune narrow, low-weight one-offs that do not generalize across PRs.\n"
-        "3. On conflict or contradiction, REPLACE/SUPERSEDE the losing rule instead of keeping both: "
-        "prefer higher TRUST_TIER / AUTHOR_WEIGHT (senior > high_volume > team) and higher HANDWRITTEN_SCORE; "
-        "when authority is equal—or a newer PR_DATE explicitly reverses an earlier decision—keep ONLY the newer PR_DATE decision."
+        "3. Conflict & superseding tie-breaker: on contradiction, REPLACE/SUPERSEDE the losing rule "
+        "instead of keeping both. Newer PR_DATE supersedes older decisions when repo conventions evolve, "
+        "EXCEPT an older senior-tier rule is only superseded by a newer senior/high_volume decision or "
+        "an explicit post-dated PR fix that directly reverses it."
     )
 
 
@@ -108,12 +110,16 @@ def _preference_extraction_prompt(domain_context: str, repo_languages: list[str]
 
 def _preference_consolidation_prompt() -> str:
     return (
-        "Consolidate maintainer preferences and reviewer waivers into a crisp, prompt-ready set.\n"
-        "1. Merge duplicate '[PREFER]' and '[WAIVER]' entries; keep each record <= 40 words.\n"
+        "Consolidate maintainer preferences and reviewer waivers into a crisp, atomic, prompt-ready set.\n"
+        "1. Merge ONLY true duplicates of the SAME narrow topic into one '[PREFER]' or '[WAIVER]' entry "
+        "(<= 40 words). NEVER combine multiple unrelated preferences or cross-SDK rules into a single "
+        "broad umbrella/grab-bag record (e.g., do not bundle metering, hooks, streaming, and interrupts together).\n"
         "2. Elevate patterns reinforced across multiple PRs or stated by senior engineers.\n"
-        "3. On conflict, REPLACE/SUPERSEDE the older or lower-authority stance in favor of higher "
-        "AUTHOR_WEIGHT / TRUST_TIER and newer PR_DATE, explicitly preserving '[WAIVER]' entries so "
-        "downstream review judges suppress false-positive nits."
+        "3. Conflict & superseding tie-breaker (identical to technical standards): on contradiction, "
+        "REPLACE/SUPERSEDE the losing stance instead of keeping both. Newer PR_DATE supersedes older "
+        "stances, EXCEPT an older senior-tier stance is only superseded by a newer senior/high_volume "
+        "decision or an explicit post-dated PR fix that directly reverses it. Always preserve valid "
+        "'[WAIVER]' entries so downstream review judges suppress false-positive nits."
     )
 
 

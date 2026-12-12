@@ -235,3 +235,74 @@ def test_dual_axis_weighting_orders_top_maintainer_handwritten_highest() -> None
     # PR author reply preserved as context inside the trusted thread
     assert len(top_unit.turns) == 2
     assert top_unit.turns[1].is_pr_author is True
+
+
+def test_per_tier_write_time_admission_gate_admits_senior_easier_than_team() -> None:
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    senior = GitHubUser(login="senior-eng", author_association="MEMBER")
+    team_eng = GitHubUser(login="team-eng", author_association="MEMBER")
+    pr_author = GitHubUser(login="author", author_association="CONTRIBUTOR")
+
+    # Moderate quality comment (~0.70 heuristic): passes senior (>=0.67), fails team (>=0.79)
+    moderate_prose = (
+        "We should make `sync_state` private here because exposing it leaks internal lifecycle details."
+    )
+    hw_check = assess_handwritten_feedback(moderate_prose, WeightingConfig())
+    assert 0.67 <= hw_check.score < 0.79, f"Expected moderate score in [0.67, 0.79), got {hw_check.score}"
+
+    scraped = ScrapedRepository(
+        repo="strands-agents/harness-SDK",
+        scraped_at=now,
+        contributor_commits={"senior-eng": 20, "team-eng": 20, "author": 5},
+        pull_requests=[
+            RawPullRequest(
+                number=201,
+                title="Tighten state visibility",
+                state="MERGED",
+                author=pr_author,
+                merged_by=senior,
+                created_at=now,
+                merged_at=now,
+                review_threads=[
+                    RawReviewThread(
+                        id="t-senior",
+                        path="src/state.py",
+                        line=10,
+                        comments=[
+                            RawReviewComment(
+                                id="c-senior",
+                                author=senior,
+                                body=moderate_prose,
+                                created_at=now,
+                                path="src/state.py",
+                            )
+                        ],
+                    ),
+                    RawReviewThread(
+                        id="t-team",
+                        path="src/state.py",
+                        line=20,
+                        comments=[
+                            RawReviewComment(
+                                id="c-team",
+                                author=team_eng,
+                                body=moderate_prose,
+                                created_at=now,
+                                path="src/state.py",
+                            )
+                        ],
+                    ),
+                ],
+            )
+        ],
+    )
+
+    cfg = ExtractorConfig(
+        repo="strands-agents/harness-SDK",
+        trust={"senior_engineers": ["senior-eng"]},
+    )
+    report = score_repository_reviews(scraped, cfg, reference_time=now)
+    unit_ids = [u.unit_id for u in report.scored_units]
+    assert "pr201-thread-t-senior" in unit_ids
+    assert "pr201-thread-t-team" not in unit_ids
+    assert report.dropped_reasons.get("below_tier_quality_gate:team") == 1
