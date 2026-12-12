@@ -19,8 +19,8 @@ decider:
   # Enable via --ephemeral-decider or --decider-endpoint <name>
   enabled: false
   ephemeral: true
-  jumpstart_model_id: strands-decider-E4B-gemma4-v2
-  instance_type: ml.g6e.xlarge
+  jumpstart_model_id: huggingface-decider-strands-decider-e4b-gemma4-v2-2611
+  instance_type: ml.g6.xlarge
   sagemaker_execution_role_arn: null
 
 memory:

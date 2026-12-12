@@ -64,35 +64,27 @@ def test_parse_decider_response_keep_and_reject_cases() -> None:
     cfg = DeciderConfig(enabled=True)
 
     keep_raw = {
-        "model": "strands-decider-E4B-gemma4-v2",
+        "model": "huggingface-decider-strands-decider-e4b-gemma4-v2-2611",
         "answers": {
             "is_generalizable": {"noul": 0.91},
             "is_handwritten_judgment": {"noul": 0.94},
-            "knowledge_category": {"selected": "architectural_standard", "confidence": 0.88},
-            "substance_level": {
-                "selected": "authoritative_rule",
-                "probabilities": {
-                    "authoritative_rule": 0.80,
-                    "substantive_guidance": 0.15,
-                    "minor_nit": 0.05,
-                    "no_value": 0.0,
-                },
-            },
+            "knowledge_category": {"choice": "architectural_standard", "confidence": 0.88},
+            "substance_level": {"score": 0.92},
         },
         "latency_ms": 62,
     }
     keep = parse_decider_response(keep_raw, cfg)
     assert keep.keep is True
     assert keep.knowledge_category == "architectural_standard"
-    assert keep.substance_score == pytest.approx(0.932, abs=0.01)
+    assert keep.substance_score == pytest.approx(0.92, abs=0.01)
     assert keep.combined_decider_score >= 0.90
 
     noise_raw = {
         "answers": {
             "is_generalizable": {"noul": 0.18},
             "is_handwritten_judgment": {"noul": 0.80},
-            "knowledge_category": {"selected": "ephemeral_noise", "confidence": 0.89},
-            "substance_level": {"selected": "no_value"},
+            "knowledge_category": {"choice": "ephemeral_noise", "confidence": 0.89},
+            "substance_level": {"score": 0.05},
         }
     }
     noise = parse_decider_response(noise_raw, cfg)
@@ -109,8 +101,8 @@ def test_decider_client_caches_results_to_disk(tmp_path: Path) -> None:
             "answers": {
                 "is_generalizable": {"noul": 0.88},
                 "is_handwritten_judgment": {"noul": 0.92},
-                "knowledge_category": {"selected": "bug_or_pitfall", "confidence": 0.84},
-                "substance_level": {"selected": "substantive_guidance"},
+                "knowledge_category": {"choice": "bug_or_pitfall", "confidence": 0.84},
+                "substance_level": {"score": 0.80},
             }
         }
     )
@@ -223,21 +215,21 @@ def test_stage2_decider_keeps_terse_gold_and_drops_verbose_noise() -> None:
     def fake_decider_handler(payload: dict[str, Any]) -> dict[str, Any]:
         if "event loop" in payload["state"]:
             return {
-                "model": "strands-decider-E4B-gemma4-v2",
+                "model": "huggingface-decider-strands-decider-e4b-gemma4-v2-2611",
                 "answers": {
                     "is_generalizable": {"noul": 0.94},
                     "is_handwritten_judgment": {"noul": 0.96},
-                    "knowledge_category": {"selected": "bug_or_pitfall", "confidence": 0.91},
-                    "substance_level": {"selected": "authoritative_rule"},
+                    "knowledge_category": {"choice": "bug_or_pitfall", "confidence": 0.91},
+                    "substance_level": {"score": 0.95},
                 },
             }
         return {
-            "model": "strands-decider-E4B-gemma4-v2",
+            "model": "huggingface-decider-strands-decider-e4b-gemma4-v2-2611",
             "answers": {
                 "is_generalizable": {"noul": 0.08},
                 "is_handwritten_judgment": {"noul": 0.75},
-                "knowledge_category": {"selected": "ephemeral_noise", "confidence": 0.95},
-                "substance_level": {"selected": "no_value"},
+                "knowledge_category": {"choice": "ephemeral_noise", "confidence": 0.95},
+                "substance_level": {"score": 0.05},
             },
         }
 

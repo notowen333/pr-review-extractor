@@ -1,10 +1,11 @@
-"""Stage-2 Strands Decider v2 client (SageMaker Runtime) + ephemeral JumpStart endpoint lifecycle."""
+"""Stage-2 Strands Decider v2 client (SageMaker Runtime) + pure-boto3 ephemeral JumpStart lifecycle."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import os
 import signal
 import threading
 import uuid
@@ -27,12 +28,12 @@ MIN_GENERALIZABLE_PROB = 0.50
 MIN_HANDWRITTEN_PROB = 0.45
 NOISE_REJECT_CONFIDENCE = 0.55
 
-SUBSTANCE_WEIGHTS: dict[str, float] = {
-    "authoritative_rule": 1.00,
-    "substantive_guidance": 0.78,
-    "minor_nit": 0.30,
-    "no_value": 0.00,
-}
+SUBSTANCE_CRITERIA: list[str] = [
+    "no engineering value or PR-specific trivia",
+    "minor stylistic nit with little rationale",
+    "substantive reusable engineering guidance",
+    "authoritative engineering rule, invariant, or critical bug prevention",
+]
 
 DECIDER_QUESTIONS: dict[str, dict[str, Any]] = {
     "is_generalizable": {
@@ -40,7 +41,7 @@ DECIDER_QUESTIONS: dict[str, dict[str, Any]] = {
         "instructions": (
             "Does this PR review comment express durable, generalizable engineering knowledge, "
             "coding standards, architectural rationale, or bug-prevention guidance useful when "
-            "reviewing FUTURE pull requests (rather than one-off PR trivia, typo fixes, or merge chatter)?"
+            "reviewing FUTURE pull requests (rather than one-off PR trivia, status updates, or merge chatter)?"
         ),
     },
     "is_handwritten_judgment": {
@@ -53,21 +54,18 @@ DECIDER_QUESTIONS: dict[str, dict[str, Any]] = {
     },
     "knowledge_category": {
         "type": "choice",
-        "options": [
-            "architectural_standard",
-            "maintainer_preference",
-            "bug_or_pitfall",
-            "ephemeral_noise",
-        ],
+        "instructions": "Classify the primary kind of review knowledge in this comment.",
+        "criteria": {
+            "architectural_standard": "hard engineering rule, invariant, API contract, or cross-SDK parity standard",
+            "maintainer_preference": "maintainer coding style, testing taste, PR scoping expectation, or intentional anti-nitpick waiver",
+            "bug_or_pitfall": "subtle bug, race condition, edge case, security flaw, or regression caught in review",
+            "ephemeral_noise": "one-off PR coordination, commit status update, scheduling/logistics, or trivial typo",
+        },
     },
     "substance_level": {
-        "type": "choice",
-        "options": [
-            "authoritative_rule",
-            "substantive_guidance",
-            "minor_nit",
-            "no_value",
-        ],
+        "type": "score",
+        "instructions": "Rate the engineering depth and reusability of this review comment.",
+        "criteria": SUBSTANCE_CRITERIA,
     },
 }
 
@@ -112,9 +110,11 @@ def _extract_noul_prob(answer: dict[str, Any]) -> float:
     return 0.5
 
 
-def _extract_choice(answer: dict[str, Any], default_opt: str) -> tuple[str, float, dict[str, float]]:
-    selected = str(answer.get("selected") or answer.get("answer") or default_opt)
-    raw_probs = answer.get("probabilities") or {}
+def _extract_choice(answer: dict[str, Any], default_opt: str) -> tuple[str, float]:
+    selected = str(
+        answer.get("choice") or answer.get("selected") or answer.get("answer") or default_opt
+    )
+    raw_probs = answer.get("probabilities") or answer.get("probs") or {}
     probs: dict[str, float] = {
         str(k): float(v) for k, v in raw_probs.items() if isinstance(v, (int, float))
     }
@@ -123,43 +123,44 @@ def _extract_choice(answer: dict[str, Any], default_opt: str) -> tuple[str, floa
     elif selected in probs:
         confidence = float(min(1.0, max(0.0, probs[selected])))
     else:
-        confidence = 0.5
-    return selected, confidence, probs
+        confidence = 0.75
+    return selected, confidence
+
+
+def _extract_score(answer: dict[str, Any]) -> tuple[float, str]:
+    """Extract normalized [0, 1] score and human-readable label from a `score` answer."""
+    raw_val = answer.get("score")
+    if isinstance(raw_val, (int, float)):
+        val = float(raw_val)
+        # Strands Decider `score` returns either normalized [0, 1] or 0..N-1 index
+        if val > 1.0:
+            val = val / max(len(SUBSTANCE_CRITERIA) - 1, 1)
+        val = min(1.0, max(0.0, val))
+        idx = min(len(SUBSTANCE_CRITERIA) - 1, round(val * (len(SUBSTANCE_CRITERIA) - 1)))
+        label = str(answer.get("label") or answer.get("choice") or SUBSTANCE_CRITERIA[idx])
+        return val, label
+    return 0.5, "unknown"
 
 
 def parse_decider_response(
     raw: dict[str, Any],
     config: DeciderConfig,
 ) -> DeciderAssessment:
-    """Parse a Strands Decider System One JSON response into a typed DeciderAssessment."""
+    """Parse a Strands Decider v2 System One JSON response into a typed DeciderAssessment."""
+    del config  # thresholds are module constants
     answers = raw.get("answers") or {}
     gen_prob = _extract_noul_prob(answers.get("is_generalizable") or {})
     hw_prob = _extract_noul_prob(answers.get("is_handwritten_judgment") or {})
-
-    category, cat_conf, _ = _extract_choice(
+    category, cat_conf = _extract_choice(
         answers.get("knowledge_category") or {},
         default_opt="ephemeral_noise",
     )
-    sub_level, _, sub_probs = _extract_choice(
-        answers.get("substance_level") or {},
-        default_opt="no_value",
+    substance_score, sub_level = _extract_score(answers.get("substance_level") or {})
+
+    combined = round(
+        min(1.0, max(0.0, 0.45 * hw_prob + 0.35 * substance_score + 0.20 * gen_prob)),
+        4,
     )
-
-    # Expected calibrated substance value when option probabilities are returned
-    if sub_probs and any(k in SUBSTANCE_WEIGHTS for k in sub_probs):
-        total_p = sum(v for k, v in sub_probs.items() if k in SUBSTANCE_WEIGHTS)
-        if total_p > 0:
-            substance_score = sum(
-                (v / total_p) * SUBSTANCE_WEIGHTS[k]
-                for k, v in sub_probs.items()
-                if k in SUBSTANCE_WEIGHTS
-            )
-        else:
-            substance_score = SUBSTANCE_WEIGHTS.get(sub_level, 0.0)
-    else:
-        substance_score = SUBSTANCE_WEIGHTS.get(sub_level, 0.0)
-
-    combined = round(min(1.0, max(0.0, 0.50 * hw_prob + 0.35 * substance_score + 0.15 * gen_prob)), 4)
 
     rejection_reason: str | None = None
     if category == "ephemeral_noise" and cat_conf >= NOISE_REJECT_CONFIDENCE:
@@ -177,7 +178,7 @@ def parse_decider_response(
         keep=rejection_reason is None,
         generalizable_prob=round(gen_prob, 4),
         handwritten_prob=round(hw_prob, 4),
-        substance_score=round(min(1.0, max(0.0, substance_score)), 4),
+        substance_score=round(substance_score, 4),
         combined_decider_score=combined,
         knowledge_category=category,
         category_confidence=round(cat_conf, 4),
@@ -291,16 +292,21 @@ def delete_sagemaker_endpoint_resources(
         if exc.response.get("Error", {}).get("Code") != "ValidationException":
             raise
 
-    if endpoint_config_name:
-        try:
-            cfg = sm.describe_endpoint_config(EndpointConfigName=endpoint_config_name)
-            for prod in cfg.get("ProductionVariants") or []:
-                mname = prod.get("ModelName")
-                if mname:
-                    model_names.append(str(mname))
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") != "ValidationException":
-                raise
+    # Fall back to convention if endpoint wasn't created yet or was already deleted
+    endpoint_config_name = endpoint_config_name or endpoint_name
+
+    try:
+        cfg = sm.describe_endpoint_config(EndpointConfigName=endpoint_config_name)
+        for prod in cfg.get("ProductionVariants") or []:
+            mname = prod.get("ModelName")
+            if mname:
+                model_names.append(str(mname))
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ValidationException":
+            raise
+
+    if not model_names:
+        model_names = [endpoint_name]
 
     def _safe_delete(fn: Any, key: str, **kwargs: Any) -> None:
         name = next(iter(kwargs.values()))
@@ -309,16 +315,25 @@ def delete_sagemaker_endpoint_resources(
             deleted[key].append(str(name))
             logger.info("Deleted SageMaker %s: %s", key[:-1], name)
         except ClientError as exc:
+            msg = str(exc)
+            if "Cannot update in-progress endpoint" in msg:
+                logger.warning(
+                    "SageMaker endpoint %s is still Creating and cannot be deleted yet; "
+                    "run `pr-review-extractor decider-cleanup --endpoint %s --region %s` once it finishes.",
+                    name,
+                    name,
+                    region,
+                )
+                return
             if exc.response.get("Error", {}).get("Code") != "ValidationException":
                 raise
 
     _safe_delete(sm.delete_endpoint, "endpoints", EndpointName=endpoint_name)
-    if endpoint_config_name:
-        _safe_delete(
-            sm.delete_endpoint_config,
-            "endpoint_configs",
-            EndpointConfigName=endpoint_config_name,
-        )
+    _safe_delete(
+        sm.delete_endpoint_config,
+        "endpoint_configs",
+        EndpointConfigName=endpoint_config_name,
+    )
     for mname in dict.fromkeys(model_names):
         _safe_delete(sm.delete_model, "models", ModelName=mname)
 
@@ -328,14 +343,18 @@ def delete_sagemaker_endpoint_resources(
 def _deploy_ephemeral_jumpstart_endpoint(
     config: DeciderConfig,
     endpoint_name: str,
+    *,
+    sagemaker_client: Any | None = None,
 ) -> str:
-    """Deploy a temporary Strands Decider v2 SageMaker JumpStart real-time endpoint."""
+    """Deploy a temporary Strands Decider v2 JumpStart endpoint using the official SageMaker SDK."""
+    del sagemaker_client  # JumpStartModel manages its own boto3/sagemaker session
+    os.environ.setdefault("SAGEMAKER_SUPPRESS_V2_WARNING", "1")
     try:
         import sagemaker
         from sagemaker.jumpstart.model import JumpStartModel
     except ImportError as exc:
         raise RuntimeError(
-            "Ephemeral JumpStart deployment requires the `sagemaker` package. "
+            "Ephemeral JumpStart deployment requires the official `sagemaker` SDK. "
             "Install it with `uv sync --extra sagemaker` (or pass an existing `--decider-endpoint`)."
         ) from exc
 
@@ -422,8 +441,14 @@ def managed_decider_endpoint(
         signal.signal(signal.SIGTERM, _handle_signal)
 
     try:
-        deployer = deploy_fn or _deploy_ephemeral_jumpstart_endpoint
-        deployed_name = deployer(config, endpoint_name)
+        if deploy_fn is not None:
+            deployed_name = deploy_fn(config, endpoint_name)
+        else:
+            deployed_name = _deploy_ephemeral_jumpstart_endpoint(
+                config,
+                endpoint_name,
+                sagemaker_client=sagemaker_client,
+            )
         yield deployed_name
     finally:
         _cleanup()

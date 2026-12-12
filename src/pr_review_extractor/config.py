@@ -96,9 +96,9 @@ class DeciderConfig(BaseModel):
     region: str = "us-west-2"
     endpoint_name: str | None = None
     ephemeral: bool = True
-    jumpstart_model_id: str = "strands-decider-E4B-gemma4-v2"
+    jumpstart_model_id: str = "huggingface-decider-strands-decider-e4b-gemma4-v2-2611"
     jumpstart_model_version: str = "*"
-    instance_type: str = "ml.g6e.xlarge"
+    instance_type: str = "ml.g6.xlarge"
     sagemaker_execution_role_arn: str | None = None
     accept_eula: bool = True
     endpoint_name_prefix: str = "pr-review-decider"
