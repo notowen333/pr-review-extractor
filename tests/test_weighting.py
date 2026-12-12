@@ -28,9 +28,17 @@ def test_handwritten_assessment_filters_boilerplate_and_commands() -> None:
         "thanks!",
         "Done in 0caf5e871. Updated the test.",
         "Updated in c882347d1 to match the spec.",
+        "Inlined in c882347d2 and removed helper.",
+        "Renamed it to `_output_json_schema()` in 624846d9c.",
+        "Thanks, I replaced the GC test with this routing test in 980169956.",
     ):
         res = assess_handwritten_feedback(noise, wcfg)
         assert res.score == 0.0, f"Expected 0.0 for {noise!r}, got {res.score}"
+
+    ghost = "<!-- ops-week-review --> Review result, prepared by an AI agent of the team on behalf of @dev."
+    ghost_res = assess_handwritten_feedback(ghost, wcfg)
+    assert ghost_res.is_ai_or_templated is True
+    assert ghost_res.score < 0.25
 
 
 def test_handwritten_assessment_penalizes_pure_suggestion_and_ai_templates() -> None:
