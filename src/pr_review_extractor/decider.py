@@ -10,7 +10,7 @@ import signal
 import threading
 import uuid
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -374,19 +374,32 @@ class BedrockDeciderClient:
         )
 
     def evaluate_batch(self, states: dict[str, str]) -> dict[str, DeciderAssessment]:
-        """Concurrently evaluate a mapping of {unit_id: state_text} and persist cache."""
+        """Concurrently evaluate a mapping of {unit_id: state_text} with periodic cache checkpoints."""
         if not states:
             return {}
+        total = len(states)
         results: dict[str, DeciderAssessment] = {}
-        workers = min(self.config.max_concurrency, len(states))
+        workers = min(self.config.max_concurrency, total)
+        completed = 0
         if workers <= 1:
             for uid, st in states.items():
                 results[uid] = self.evaluate_state(st)
+                completed += 1
+                if completed % 100 == 0:
+                    self.save_cache()
+                if completed % 250 == 0 or completed == total:
+                    print(f"[Decider] Scored {completed}/{total} candidates...", flush=True)
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {uid: pool.submit(self.evaluate_state, st) for uid, st in states.items()}
-                for uid, fut in futures.items():
+                future_to_uid = {pool.submit(self.evaluate_state, st): uid for uid, st in states.items()}
+                for fut in as_completed(future_to_uid):
+                    uid = future_to_uid[fut]
                     results[uid] = fut.result()
+                    completed += 1
+                    if completed % 100 == 0:
+                        self.save_cache()
+                    if completed % 250 == 0 or completed == total:
+                        print(f"[Decider] Scored {completed}/{total} candidates...", flush=True)
         self.save_cache()
         return results
 
@@ -457,19 +470,32 @@ class StrandsDeciderClient:
         return parse_decider_response(raw, self.config)
 
     def evaluate_batch(self, states: dict[str, str]) -> dict[str, DeciderAssessment]:
-        """Concurrently evaluate a mapping of {unit_id: state_text} and persist cache."""
+        """Concurrently evaluate a mapping of {unit_id: state_text} with periodic cache checkpoints."""
         if not states:
             return {}
+        total = len(states)
         results: dict[str, DeciderAssessment] = {}
-        workers = min(self.config.max_concurrency, len(states))
+        workers = min(self.config.max_concurrency, total)
+        completed = 0
         if workers <= 1:
             for uid, st in states.items():
                 results[uid] = self.evaluate_state(st)
+                completed += 1
+                if completed % 100 == 0:
+                    self.save_cache()
+                if completed % 250 == 0 or completed == total:
+                    print(f"[Decider] Scored {completed}/{total} candidates...", flush=True)
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {uid: pool.submit(self.evaluate_state, st) for uid, st in states.items()}
-                for uid, fut in futures.items():
+                future_to_uid = {pool.submit(self.evaluate_state, st): uid for uid, st in states.items()}
+                for fut in as_completed(future_to_uid):
+                    uid = future_to_uid[fut]
                     results[uid] = fut.result()
+                    completed += 1
+                    if completed % 100 == 0:
+                        self.save_cache()
+                    if completed % 250 == 0 or completed == total:
+                        print(f"[Decider] Scored {completed}/{total} candidates...", flush=True)
         self.save_cache()
         return results
 

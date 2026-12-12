@@ -70,7 +70,7 @@ def _default_events_path(cfg: ExtractorConfig) -> Path:
 
 def _default_decider_cache_path(cfg: ExtractorConfig) -> Path:
     safe_repo = cfg.repo.replace("/", "__")
-    return Path(cfg.scrape.cache_dir) / f"{safe_repo}.decider_cache.json"
+    return Path(cfg.scrape.cache_dir) / f"{safe_repo}.decider_cache.{cfg.decider.provider}.json"
 
 
 def _apply_decider_overrides(
@@ -78,6 +78,7 @@ def _apply_decider_overrides(
     *,
     use_decider: bool | None = None,
     decider_provider: str | None = None,
+    decider_region: str | None = None,
     decider_endpoint: str | None = None,
     ephemeral_decider: bool | None = None,
     sagemaker_role_arn: str | None = None,
@@ -88,6 +89,8 @@ def _apply_decider_overrides(
     if decider_provider is not None:
         updates["enabled"] = True
         updates["provider"] = decider_provider
+    if decider_region is not None:
+        updates["region"] = decider_region
     if decider_endpoint is not None:
         updates["enabled"] = True
         updates["provider"] = "sagemaker"
@@ -274,6 +277,7 @@ def score_cmd(
     output: Annotated[Path | None, typer.Option("--output", "-o", help="Scored report JSON output path.")] = None,
     use_decider: Annotated[bool | None, typer.Option("--decider/--no-decider", help="Enable or disable Stage-2 classifier.")] = None,
     decider_provider: Annotated[str | None, typer.Option("--decider-provider", help="bedrock | sagemaker")] = None,
+    decider_region: Annotated[str | None, typer.Option("--decider-region", help="Override AWS region for Stage-2 decider (e.g. us-west-2 for SageMaker).")] = None,
     decider_endpoint: Annotated[str | None, typer.Option("--decider-endpoint", help="Existing Strands Decider SageMaker endpoint name.")] = None,
     ephemeral_decider: Annotated[bool | None, typer.Option("--ephemeral-decider/--no-ephemeral-decider", help="Auto-deploy and delete a temporary JumpStart Decider endpoint for this run.")] = None,
     sagemaker_role_arn: Annotated[str | None, typer.Option("--sagemaker-role-arn", help="SageMaker execution role ARN for ephemeral JumpStart deployment.")] = None,
@@ -285,6 +289,7 @@ def score_cmd(
         cfg,
         use_decider=use_decider,
         decider_provider=decider_provider,
+        decider_region=decider_region,
         decider_endpoint=decider_endpoint,
         ephemeral_decider=ephemeral_decider,
         sagemaker_role_arn=sagemaker_role_arn,
@@ -427,6 +432,7 @@ def run_cmd(
     memory_id: Annotated[str | None, typer.Option("--memory-id", help="Use an existing AgentCore Memory ID.")] = None,
     use_decider: Annotated[bool | None, typer.Option("--decider/--no-decider", help="Enable or disable Stage-2 classifier.")] = None,
     decider_provider: Annotated[str | None, typer.Option("--decider-provider", help="bedrock | sagemaker")] = None,
+    decider_region: Annotated[str | None, typer.Option("--decider-region", help="Override AWS region for Stage-2 decider.")] = None,
     decider_endpoint: Annotated[str | None, typer.Option("--decider-endpoint", help="Existing Strands Decider SageMaker endpoint name.")] = None,
     ephemeral_decider: Annotated[bool | None, typer.Option("--ephemeral-decider/--no-ephemeral-decider", help="Auto-deploy and delete a temporary JumpStart Decider endpoint.")] = None,
     sagemaker_role_arn: Annotated[str | None, typer.Option("--sagemaker-role-arn", help="SageMaker execution role ARN for ephemeral JumpStart deployment.")] = None,
@@ -440,6 +446,7 @@ def run_cmd(
         cfg,
         use_decider=use_decider,
         decider_provider=decider_provider,
+        decider_region=decider_region,
         decider_endpoint=decider_endpoint,
         ephemeral_decider=ephemeral_decider,
         sagemaker_role_arn=sagemaker_role_arn,
