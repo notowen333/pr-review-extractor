@@ -20,15 +20,15 @@ flowchart LR
 - **What gets dropped:** Draft PRs, empty/LGTM/emoji approvals, slash/bot commands, comments repeated verbatim across ≥3 PRs, and—when Stage-2 Decider is off—pure ```` ```suggestion ```` blocks/code dumps/AI templates. With Stage-2 Decider on, terse comments pass Stage 1 and are kept/dropped by calibrated Decider probabilities (`generalizable`, `handwritten`, `ephemeral_noise`).
 - **Weighting & cutoff:** `combined_weight = author_weight × handwritten_score × boosts` (`CHANGES_REQUESTED`, inline diff, `CODEOWNER` path match, multi-turn thread, mild recency decay). Units below `min_weight` (`0.30`) are dropped; survivors are ranked highest-weight first.
 - **Event shaping & idempotency:** Grouped per PR (`actorId = repo:<owner>/<repo>`, `sessionId = pr-<N>`, capped at `15` units/PR and chunked at `18k` chars). Each turn pairs `ASSISTANT` (PR diff context) with `USER` (trusted maintainer comment + `[REVIEW_METADATA ...]` weight header) and uses a deterministic `clientToken` so re-runs don't duplicate events.
-- **Memory extraction:** AgentCore's custom prompts weight `core_maintainer` / high `COMBINED_WEIGHT` feedback as authoritative, resolve conflicts by authority then recency, and tag records with `combined_weight`, `trust_tier`, `enforcement`, and `review_area`.
+- **Memory extraction:** AgentCore's custom prompts weight `senior` / high `COMBINED_WEIGHT` feedback as authoritative, supersede older conflicting rules using `PR_DATE`, and tag records with `combined_weight`, `trust_tier`, `enforcement`, `review_area`, and `sdk_language`.
 
 ## Downstream Access Patterns
 
-Built backwards from how AI code reviewers actually consume past learnings on a new PR (rather than dumping raw diffs into vector search):
+Built backwards from how an AI code reviewer uses past learnings on a new PR (see [docs/DESIGN_LOG.md](file:///Users/okapl/workplace/pr-review-extractor/docs/DESIGN_LOG.md) for empirical benchmarks and decision rationale):
 
-- **Playbook injection** *(Qodo Rule Miner / `best_practices.md`)* — Pull the full consolidated repo playbook via `list_memory_records` (`playbook`) and inject into the reviewer prompt. Our prompts cap records at ≤40-word `[RULE]`/`[PREFER]` entries and turn `episodic` off by default so the playbook stays compact.
-- **On-demand agent tool** *(CodeRabbit / Strands agent loop)* — Give the reviewing agent a `retrieve_memory_records` tool (`query`) to look up specific concepts (*"async cancellation"*, *"backwards compatibility"*) across flat repo-level `/standards/` and `/preferences/` namespaces.
-- **Post-review judge** *(Qodo Judge / Greptile)* — Check draft review comments against learned waivers/exceptions before posting. Preferences explicitly extract `[DO_NOT_NITPICK]` rules indexed by `enforcement` (`blocking` | `advisory` | `do_not_nitpick`) alongside `combined_weight` and `trust_tier`.
+- **Top-rules playbook** *(Qodo Rule Miner / `best_practices.md`)* — Pull the top N highest-conviction rules ranked by `combined_weight` via `list_memory_records` (`playbook --language <lang> --trust-tier senior --enforcement blocking`).
+- **Change-specific retrieval** *(CodeRabbit / Strands agent tool)* — Query `retrieve_memory_records` (`query --language <lang>`) for what the raised diff touches, returning language-specific + cross-SDK rules with zero bleed from other SDKs.
+- **Post-review judge** *(Qodo Judge / Greptile)* — Check draft review comments against explicit `[WAIVER]` rules (`--enforcement review_waiver`) to suppress known false-positive nits before posting.
 
 ## Quickstart
 
@@ -76,14 +76,14 @@ uv run pr-review-extractor decider-cleanup --endpoint <ENDPOINT_NAME> --region u
 ### Reading Back from AgentCore Memory
 
 ```bash
-# Pattern 1: full high-conviction playbook
-uv run pr-review-extractor playbook -c configs/harness-sdk.yaml --memory-id <ID> --min-weight 0.70
+# Call 1: top high-conviction playbook for a Python PR (ranked by combined_weight DESC)
+uv run pr-review-extractor playbook -c configs/harness-sdk.yaml --memory-id <ID> --language python --enforcement blocking --max-records 25
 
-# Pattern 2: conceptual lookup
-uv run pr-review-extractor query "async cancellation" -c configs/harness-sdk.yaml --memory-id <ID> --min-weight 0.70
+# Call 2: change-specific lookup filtered to TypeScript (+ cross-SDK rules)
+uv run pr-review-extractor query "streaming cancellation" -c configs/harness-sdk.yaml --memory-id <ID> --language typescript --min-weight 0.60
 
-# Pattern 3: judge check against anti-nitpick exceptions
-uv run pr-review-extractor query "abstract helper into base class" -c configs/harness-sdk.yaml --memory-id <ID> --strategy preferences --enforcement do_not_nitpick
+# Call 3: judge check against explicit reviewer waivers
+uv run pr-review-extractor query "abstract helper into base class" -c configs/harness-sdk.yaml --memory-id <ID> --strategy preferences --enforcement review_waiver --language python
 ```
 
 ### AgentCore Memory Layout & Taxonomy
@@ -92,11 +92,12 @@ uv run pr-review-extractor query "abstract helper into base class" -c configs/ha
   - `pr_review_standards` (`semanticOverride`) → `/review-knowledge/{actorId}/standards/`
   - `maintainer_preferences` (`userPreferenceOverride`, maintainer mapped to `USER`) → `/review-knowledge/{actorId}/preferences/`
   - `pr_review_episodes` (`episodicOverride`, opt-in via `enable_episodic_strategy: true`) → `/review-knowledge/{actorId}/episodes/{sessionId}/` + `/reflections/`
-- **Indexed metadata (`indexedKeys`):** `combined_weight`, `author_weight`, `handwritten_weight`, `trust_tier`, `enforcement`, `review_area`, `repo`.
-- **Why this 2-axis taxonomy (`review_area` × `enforcement`):**
-  - **`review_area` (6 orthogonal buckets):** `correctness`, `design-api`, `security-reliability`, `performance`, `testing`, `maintainability`. Adapted from **CodeRabbit's** 6-category taxonomy (*Functional Correctness, Security & Privacy, Performance, Stability, Data Integrity, Maintainability*), **Qodo's** core quality dimensions (*Correctness/Reliability, Security, Maintainability*), and **Google Engineering Practices** (*Functionality, Design, Complexity, Tests, Style/Docs*) + **Bacchelli & Bird's** empirical code review taxonomy (*Defects, Design, Tests, Code Improvements, Knowledge Transfer*). Keeping buckets coarse and non-overlapping avoids tag dilution at retrieval time.
-  - **`enforcement` (`blocking` | `advisory` | `do_not_nitpick`):** Separates *what area* from *how strict*, following **Google's** *Blocking vs. Nit* triage, **Greptile's** P0–P2 severity & adaptive noise suppression, and **Qodo's** post-review judge pattern.
-  - **References:** [Google Code Reviewer's Guide](https://google.github.io/eng-practices/review/reviewer/looking-for.html) · [Bacchelli & Bird (ICSE 2013)](https://www.microsoft.com/en-us/research/publication/expectations-outcomes-and-challenges-of-modern-code-review/) · [CodeRabbit Learnings & Taxonomy](https://docs.coderabbit.ai/reference/review-commands) · [Qodo Merge Best Practices](https://qodo-merge-docs.qodo.ai/) · [Greptile Configuration & Learning](https://www.greptile.com/docs/code-review-bot/configuration)
+- **Indexed metadata (`indexedKeys`):** `combined_weight`, `author_weight`, `handwritten_weight`, `trust_tier`, `enforcement`, `review_area`, `sdk_language`, `repo`.
+- **Why this taxonomy (`review_area` × `enforcement` × `sdk_language`):**
+  - **`review_area` (6 orthogonal buckets):** `correctness`, `design-api`, `security-reliability`, `performance`, `testing`, `maintainability`. Adapted from **CodeRabbit**, **Qodo**, **Google Engineering Practices**, and **Bacchelli & Bird (ICSE 2013)**.
+  - **`enforcement` (`blocking` | `advisory` | `review_waiver`):** Separates *what area* from *how strict*, following **Google's** *Blocking vs. Nit* triage, **Greptile's** severity & noise suppression, and **Qodo's** post-review judge pattern.
+  - **`sdk_language` (`STRINGLIST`):** Language-specific rules tag only their language; general/cross-SDK rules tag all `repo_languages` so a single `CONTAINS` filter returns language-relevant + cross-SDK rules with zero polyglot bleed.
+  - **References:** [Design Log](docs/DESIGN_LOG.md) · [Google Code Reviewer's Guide](https://google.github.io/eng-practices/review/reviewer/looking-for.html) · [Bacchelli & Bird (ICSE 2013)](https://www.microsoft.com/en-us/research/publication/expectations-outcomes-and-challenges-of-modern-code-review/) · [CodeRabbit](https://docs.coderabbit.ai/reference/review-commands) · [Qodo Merge](https://qodo-merge-docs.qodo.ai/) · [Greptile](https://www.greptile.com/docs/code-review-bot/configuration)
 - **IAM policy template:** `uv run pr-review-extractor iam-policy -c configs/harness-sdk.yaml --account-id <ACCOUNT_ID>`.
 
 ### Trust & Weighting Signals

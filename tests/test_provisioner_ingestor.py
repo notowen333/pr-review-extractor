@@ -73,10 +73,21 @@ class FakeDataClient:
         return {
             "memoryRecordSummaries": [
                 {
-                    "memoryRecordId": "rec-1",
+                    "memoryRecordId": "rec-low",
+                    "content": {"text": "[RULE] Lower weight rule."},
+                    "metadata": {
+                        "enforcement": {"stringValue": "blocking"},
+                        "combined_weight": {"numberValue": 0.55},
+                    },
+                },
+                {
+                    "memoryRecordId": "rec-high",
                     "content": {"text": "[RULE] Never swallow asyncio.CancelledError."},
-                    "metadata": {"enforcement": {"stringValue": "blocking"}},
-                }
+                    "metadata": {
+                        "enforcement": {"stringValue": "blocking"},
+                        "combined_weight": {"numberValue": 0.94},
+                    },
+                },
             ]
         }
 
@@ -187,6 +198,8 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     assert events[0].payload[0]["conversational"]["role"] == "ASSISTANT"
     assert events[0].payload[1]["conversational"]["role"] == "USER"
     assert "TRUST_TIER=senior" in events[0].payload[1]["conversational"]["content"]["text"]
+    assert "PR_DATE=2026-11-20" in events[0].payload[1]["conversational"]["content"]["text"]
+    assert "DETECTED_LANGUAGES=python" in events[0].payload[1]["conversational"]["content"]["text"]
 
     memory_id = "strands_harness_sdk_pr_reviews-AbCdEf1234"
     fake_data = FakeDataClient()
@@ -208,7 +221,7 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     # Validate idempotent clientToken stability
     assert ingestor.build_create_event_kwargs(events[0])["clientToken"] == fake_data.events_sent[0]["clientToken"]
 
-    # Validate RetrieveMemoryRecords request with weight/tier/enforcement/area metadata filters
+    # Validate RetrieveMemoryRecords request with weight/tier/enforcement/area/language metadata filters
     records = ingestor.query_review_knowledge(
         "async cancellation",
         strategy="standards",
@@ -216,18 +229,23 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
         trust_tier="senior",
         enforcement="blocking",
         review_area="correctness",
+        sdk_language="python",
     )
     assert len(records) == 1
     q_report = validator.validate(fake_data.queries_sent[0], retrieve_shape)
     assert not q_report.has_errors(), q_report.generate_report()
 
-    # Validate ListMemoryRecords (Pattern 1: prompt-injected playbook) against real botocore schema
+    # Validate ListMemoryRecords (Call 1: weight-ranked playbook) against real botocore schema
     list_shape = data_model.operation_model("ListMemoryRecords").input_shape
     playbook = ingestor.list_review_playbook(
         strategy="all",
         min_combined_weight=0.70,
-        enforcement="do_not_nitpick",
+        enforcement="review_waiver",
+        sdk_language="python",
     )
-    assert len(playbook) == 1
+    assert len(playbook) == 2
+    # Highest combined_weight must be sorted first client-side
+    assert playbook[0]["memoryRecordId"] == "rec-high"
+    assert playbook[1]["memoryRecordId"] == "rec-low"
     l_report = validator.validate(fake_data.list_calls[0], list_shape)
     assert not l_report.has_errors(), l_report.generate_report()

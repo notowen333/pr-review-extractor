@@ -40,6 +40,7 @@ def test_custom_memory_payload_matches_botocore_schema() -> None:
     assert indexed["trust_tier"] == "STRING"
     assert indexed["enforcement"] == "STRING"
     assert indexed["review_area"] == "STRINGLIST"
+    assert indexed["sdk_language"] == "STRINGLIST"
 
     # Opt-in episodic strategy also validates cleanly
     full_cfg = default_cfg.model_copy(update={"enable_episodic_strategy": True})

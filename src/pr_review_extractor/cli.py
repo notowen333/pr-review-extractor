@@ -369,10 +369,11 @@ def playbook_cmd(
     strategy: Annotated[str, typer.Option("--strategy", help="all | standards | preferences | reflections")] = "all",
     min_weight: Annotated[float | None, typer.Option("--min-weight", help="Filter combined_weight >= value.")] = None,
     trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (senior | high_volume | team).")] = None,
-    enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | do_not_nitpick")] = None,
-    max_records: Annotated[int, typer.Option("--max-records", help="Max playbook records to list.")] = 60,
+    enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | review_waiver")] = None,
+    language: Annotated[str | None, typer.Option("--language", help="Filter sdk_language (e.g. python, typescript, rust).")] = None,
+    max_records: Annotated[int, typer.Option("--max-records", help="Top N playbook records ranked by combined_weight.")] = 30,
 ) -> None:
-    """Export the consolidated review playbook via list_memory_records (Pattern 1)."""
+    """Export top-ranked consolidated playbook records via list_memory_records (Call 1)."""
     cfg = _load_cfg(config)
     ingestor = AgentCoreReviewIngestor(cfg, memory_id=memory_id)
     records = ingestor.list_review_playbook(
@@ -380,6 +381,7 @@ def playbook_cmd(
         min_combined_weight=min_weight,
         trust_tier=trust_tier,
         enforcement=enforcement,
+        sdk_language=language,
         max_records=max_records,
     )
     console.print_json(json.dumps(records, indent=2, default=str))
@@ -393,11 +395,12 @@ def query_cmd(
     strategy: Annotated[str, typer.Option("--strategy", help="standards | preferences | reflections | all")] = "standards",
     min_weight: Annotated[float | None, typer.Option("--min-weight", help="Filter combined_weight >= value.")] = None,
     trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (senior | high_volume | team).")] = None,
-    enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | do_not_nitpick")] = None,
+    enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | review_waiver")] = None,
     area: Annotated[str | None, typer.Option("--area", help="Filter review_area (correctness, design-api, security-reliability, performance, testing, maintainability).")] = None,
+    language: Annotated[str | None, typer.Option("--language", help="Filter sdk_language (e.g. python, typescript, rust).")] = None,
     top_k: Annotated[int, typer.Option("--top-k", help="Maximum records to retrieve.")] = 10,
 ) -> None:
-    """Query extracted PR review knowledge from AgentCore Memory with weight/authority/enforcement filters."""
+    """Query extracted PR review knowledge from AgentCore Memory with weight/authority/language filters."""
     cfg = _load_cfg(config)
     ingestor = AgentCoreReviewIngestor(cfg, memory_id=memory_id)
     records = ingestor.query_review_knowledge(
@@ -407,6 +410,7 @@ def query_cmd(
         trust_tier=trust_tier,
         enforcement=enforcement,
         review_area=area,
+        sdk_language=language,
         top_k=top_k,
     )
     console.print_json(json.dumps(records, indent=2, default=str))

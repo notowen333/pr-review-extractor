@@ -24,6 +24,37 @@ logger = logging.getLogger(__name__)
 METADATA_SAFE_RE = re.compile(r"[^a-zA-Z0-9\s._:/=+@-]")
 UUID_NAMESPACE = uuid.UUID("7f3b5c42-48df-4b64-9a4f-44b57e635a9c")
 
+EXT_TO_LANGUAGE: dict[str, str] = {
+    ".py": "python",
+    ".pyi": "python",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".js": "typescript",
+    ".jsx": "typescript",
+    ".mjs": "typescript",
+    ".rs": "rust",
+    ".go": "go",
+    ".java": "java",
+    ".kt": "java",
+}
+
+
+def detect_unit_language(file_path: str | None) -> str:
+    """Detect the primary SDK language from a reviewed file path (or 'cross-sdk')."""
+    if not file_path:
+        return "cross-sdk"
+    low = file_path.lower()
+    for ext, lang in EXT_TO_LANGUAGE.items():
+        if low.endswith(ext):
+            return lang
+    if "/strands-py/" in f"/{low}" or "/harness-py/" in f"/{low}":
+        return "python"
+    if "/strands-ts/" in f"/{low}" or "/harness-ts/" in f"/{low}":
+        return "typescript"
+    if "/strands-rs/" in f"/{low}" or "/harness-rs/" in f"/{low}":
+        return "rust"
+    return "cross-sdk"
+
 
 def _sanitize_metadata_value(value: str, max_len: int = 200) -> str:
     cleaned = METADATA_SAFE_RE.sub("_", value).strip()
@@ -52,16 +83,20 @@ def _format_assistant_context(unit: ScoredReviewUnit) -> str:
 
 
 def _format_maintainer_feedback(unit: ScoredReviewUnit) -> str:
-    """Format trusted maintainer hand-written review feedback as USER turn with weight annotations."""
+    """Format trusted maintainer hand-written review feedback as USER turn with weight & date annotations."""
     category_tag = (
         f" DECIDER_CATEGORY={unit.decider_assessment.knowledge_category}"
         if unit.decider_assessment is not None
         else ""
     )
+    pr_date = unit.created_at.strftime("%Y-%m-%d")
+    detected_lang = detect_unit_language(unit.file_path)
     header = (
         f"[REVIEW_METADATA "
         f"REPO={unit.repo} "
         f"PR=#{unit.pr_number} "
+        f"PR_DATE={pr_date} "
+        f"DETECTED_LANGUAGES={detected_lang} "
         f"AUTHOR=@{unit.primary_author} "
         f"TRUST_TIER={unit.trust_tier} "
         f"AUTHOR_WEIGHT={unit.author_weight:.2f} "
@@ -103,13 +138,17 @@ def _build_turns_for_unit(unit: ScoredReviewUnit) -> list[dict[str, Any]]:
         )
         return turns
 
-    # Multi-turn thread: preserve chronological flow with clear authority headers on reviewer turns
+    # Multi-turn thread: preserve chronological flow with clear authority & date headers on reviewer turns
+    pr_date = unit.created_at.strftime("%Y-%m-%d")
+    detected_lang = detect_unit_language(unit.file_path)
     for idx, turn in enumerate(unit.turns):
         if turn.is_trusted_reviewer:
             header = (
                 f"[REVIEW_METADATA "
                 f"REPO={unit.repo} "
                 f"PR=#{unit.pr_number} "
+                f"PR_DATE={pr_date} "
+                f"DETECTED_LANGUAGES={detected_lang} "
                 f"AUTHOR=@{turn.author} "
                 f"TRUST_TIER={turn.trust_tier} "
                 f"AUTHOR_WEIGHT={turn.author_weight:.2f} "
@@ -319,6 +358,7 @@ class AgentCoreReviewIngestor:
         trust_tier: str | None = None,
         enforcement: str | None = None,
         review_area: str | None = None,
+        sdk_language: str | None = None,
     ) -> list[dict[str, Any]]:
         filters: list[dict[str, Any]] = []
         if min_combined_weight is not None:
@@ -353,6 +393,14 @@ class AgentCoreReviewIngestor:
                     "right": {"metadataValue": {"stringValue": review_area}},
                 }
             )
+        if sdk_language is not None:
+            filters.append(
+                {
+                    "left": {"metadataKey": "sdk_language"},
+                    "operator": "CONTAINS",
+                    "right": {"metadataValue": {"stringValue": sdk_language}},
+                }
+            )
         return filters
 
     def _resolve_namespace(self, strategy: str) -> str:
@@ -366,6 +414,13 @@ class AgentCoreReviewIngestor:
         }
         return namespace_map.get(strategy, f"{prefix}/{actor_id}/")
 
+    @staticmethod
+    def _record_sort_key(rec: dict[str, Any]) -> tuple[float, float]:
+        meta = rec.get("metadata") or {}
+        cw = float((meta.get("combined_weight") or {}).get("numberValue") or 0.0)
+        aw = float((meta.get("author_weight") or {}).get("numberValue") or 0.0)
+        return (cw, aw)
+
     def list_review_playbook(
         self,
         *,
@@ -374,25 +429,29 @@ class AgentCoreReviewIngestor:
         trust_tier: str | None = None,
         enforcement: str | None = None,
         review_area: str | None = None,
+        sdk_language: str | None = None,
         max_records: int = 100,
+        scan_limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """List consolidated playbook records directly (Pattern 1: prompt-injected playbook)."""
+        """List consolidated playbook records ranked by combined_weight DESC (Call 1: Top Rules Dump)."""
         namespace = self._resolve_namespace(strategy)
         filters = self._build_metadata_filters(
             min_combined_weight=min_combined_weight,
             trust_tier=trust_tier,
             enforcement=enforcement,
             review_area=review_area,
+            sdk_language=sdk_language,
         )
         records: list[dict[str, Any]] = []
         next_token: str | None = None
+        cap = max(max_records, scan_limit)
 
-        while len(records) < max_records:
+        while len(records) < cap:
             ns_key = "namespacePath" if strategy == "all" else "namespace"
             kwargs: dict[str, Any] = {
                 "memoryId": self.memory_id,
                 ns_key: namespace,
-                "maxResults": min(50, max_records - len(records)),
+                "maxResults": min(50, cap - len(records)),
             }
             if filters:
                 kwargs["metadataFilters"] = filters
@@ -406,6 +465,8 @@ class AgentCoreReviewIngestor:
             if not next_token or not batch:
                 break
 
+        # Sort highest-conviction records first before slicing to max_records
+        records.sort(key=self._record_sort_key, reverse=True)
         return records[:max_records]
 
     def query_review_knowledge(
@@ -417,15 +478,17 @@ class AgentCoreReviewIngestor:
         trust_tier: str | None = None,
         enforcement: str | None = None,
         review_area: str | None = None,
+        sdk_language: str | None = None,
         top_k: int = 10,
     ) -> list[dict[str, Any]]:
-        """Retrieve extracted long-term PR review memories with optional weight/tier/enforcement filters."""
+        """Retrieve relevant PR review memories with weight/tier/enforcement/language filters (Call 2)."""
         namespace = self._resolve_namespace(strategy)
         filters = self._build_metadata_filters(
             min_combined_weight=min_combined_weight,
             trust_tier=trust_tier,
             enforcement=enforcement,
             review_area=review_area,
+            sdk_language=sdk_language,
         )
 
         search_criteria: dict[str, Any] = {

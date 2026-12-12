@@ -26,26 +26,41 @@ TRUST_TIER_VALUES: list[str] = [
 ENFORCEMENT_VALUES: list[str] = [
     "blocking",
     "advisory",
-    "do_not_nitpick",
+    "review_waiver",
+]
+
+DEFAULT_LANGUAGE_VALUES: list[str] = [
+    "python",
+    "typescript",
+    "rust",
+    "go",
+    "java",
+    "cross-sdk",
 ]
 
 
-def _semantic_extraction_prompt(domain_context: str) -> str:
+def _semantic_extraction_prompt(domain_context: str, repo_languages: list[str]) -> str:
+    langs_str = ", ".join(repo_languages)
     return (
         f"Domain context: {domain_context}\n"
         "You are extracting a compact, high-signal playbook of HARD technical engineering standards, "
         "architectural invariants, API contracts, error-handling rules, concurrency/bug-prevention rules, "
         "and cross-SDK correctness invariants from historical PR reviews.\n"
-        "Weighting & authority rules:\n"
-        "1. Every review is annotated with TRUST_TIER (senior > high_volume > team), "
-        "AUTHOR_WEIGHT (0.0-1.0), HANDWRITTEN_SCORE (0.0-1.0), and COMBINED_WEIGHT (0.0-1.0).\n"
+        "Weighting, temporal & scoping rules:\n"
+        "1. Every review is annotated with PR_DATE (YYYY-MM-DD), DETECTED_LANGUAGES, "
+        "TRUST_TIER (senior > high_volume > team), AUTHOR_WEIGHT (0.0-1.0), "
+        "HANDWRITTEN_SCORE (0.0-1.0), and COMBINED_WEIGHT (0.0-1.0).\n"
         "2. Treat high-weight, hand-written feedback from senior or high_volume reviewers "
         "(COMBINED_WEIGHT >= 0.70) as authoritative repository rules.\n"
         "3. In multi-turn debate threads, extract ONLY the final agreed decision or resolved invariant—"
         "never emit separate contradictory rules for intermediate questions or rejected proposals.\n"
-        "4. Ignore ephemeral PR-specific trivia (one-off variable typos, merge conflicts, transient CI noise) "
-        "and leave soft style/process tastes or anti-nitpick waivers to the preference strategy.\n"
-        "Output format (strict & compact so the full playbook fits cleanly in a review prompt):\n"
+        "4. Generalize one-off PR-local helper/variable names into the underlying architectural pattern "
+        "unless the symbol is a stable public SDK API.\n"
+        f"5. Language scoping ({langs_str}): tag sdk_language with ONLY the specific language(s) a rule "
+        f"applies to; if a rule is language-agnostic or cross-SDK, tag ALL of [{langs_str}].\n"
+        "6. Ignore ephemeral PR-specific trivia and leave soft style/process tastes or review waivers "
+        "to the preference strategy.\n"
+        "Output format (strict & compact so the top rules fit cleanly in a review prompt):\n"
         "- Emit 1 concise record per distinct rule using: "
         "'[RULE] <clear imperative rule>. When: <trigger/scope>. Why: <concise rationale>.'\n"
         "- Target <= 40 words per record; do not pad with PR narrative or generic software platitudes."
@@ -58,41 +73,47 @@ def _semantic_consolidation_prompt() -> str:
         "(aiming for crisp, atomic rules rather than verbose paragraphs).\n"
         "Consolidation & conflict rules:\n"
         "1. Aggressively merge overlapping rules into one canonical '[RULE] ... When: ... Why: ...' entry, "
-        "preserving important exceptions.\n"
+        "preserving important exceptions and generalizing one-off PR helper names.\n"
         "2. Prune narrow, low-weight one-offs that do not generalize across PRs.\n"
-        "3. On conflict, prefer guidance backed by higher TRUST_TIER / AUTHOR_WEIGHT "
-        "(senior > high_volume > team) and higher HANDWRITTEN_SCORE; "
-        "break equal-authority ties in favor of the more recent review."
+        "3. On conflict or contradiction, REPLACE/SUPERSEDE the losing rule instead of keeping both: "
+        "prefer higher TRUST_TIER / AUTHOR_WEIGHT (senior > high_volume > team) and higher HANDWRITTEN_SCORE; "
+        "when authority is equal—or a newer PR_DATE explicitly reverses an earlier decision—keep ONLY the newer PR_DATE decision."
     )
 
 
-def _preference_extraction_prompt(domain_context: str) -> str:
+def _preference_extraction_prompt(domain_context: str, repo_languages: list[str]) -> str:
+    langs_str = ", ".join(repo_languages)
     return (
         f"Domain context: {domain_context}\n"
         "Extract TWO kinds of recurring maintainer review signals from USER (trusted reviewer) messages, "
         "WITHOUT duplicating hard bug/concurrency invariants already covered by technical standards:\n"
-        "A) Style, process & ergonomics preferences ('[PREFER]'): idiomatic naming/typing tastes, "
-        "PR scoping/title/description conventions, documentation habits, and testing style expectations.\n"
-        "B) Anti-nitpick / intentional-exception rules ('[DO_NOT_NITPICK]'): things maintainers explicitly "
-        "waive, accept as intentional tradeoffs, deem out-of-scope, or ask reviewers NOT to over-abstract "
-        "or nitpick (critical for suppressing false-positive AI review comments).\n"
-        "Weighting & format rules:\n"
+        "A) Style, process & ergonomics preferences ('[PREFER]', enforcement='advisory'): idiomatic "
+        "naming/typing tastes, PR scoping/title/description conventions, documentation habits, and testing style.\n"
+        "B) Reviewer waivers / anti-nitpick exceptions ('[WAIVER]', enforcement='review_waiver'): "
+        "ONLY things maintainers explicitly tell REVIEWERS to leave alone, waive, or accept as an "
+        "intentional tradeoff (e.g. 'don't over-abstract this', 'intentional duplication', 'don't block on X'). "
+        "IMPORTANT: Do NOT tag coding prohibitions like 'Do not use X in tests' as a waiver—those are "
+        "blocking/advisory rules, NOT review waivers.\n"
+        "Weighting, temporal & format rules:\n"
         "1. Prioritize hand-written prose (high HANDWRITTEN_SCORE) from senior and high_volume reviewers.\n"
         "2. In multi-turn debates, capture only the final resolved maintainer stance—not opening questions.\n"
-        "3. Keep each record compact (<= 40 words): "
+        f"3. Language scoping ({langs_str}): tag sdk_language with ONLY the specific language(s) it applies "
+        f"to, or ALL of [{langs_str}] if language-agnostic/cross-SDK.\n"
+        "4. Keep each record compact (<= 40 words): "
         "'[PREFER] <preference>. Context: <when>. Why: <reason>.' OR "
-        "'[DO_NOT_NITPICK] <what to leave alone>. Context: <when>. Why: <intentional tradeoff>.'\n"
-        "4. Never extract generic truisms ('write clean code')."
+        "'[WAIVER] <what reviewers should NOT flag>. Context: <when>. Why: <intentional tradeoff>.'\n"
+        "5. Never extract generic truisms ('write clean code')."
     )
 
 
 def _preference_consolidation_prompt() -> str:
     return (
-        "Consolidate maintainer preferences and anti-nitpick exceptions into a crisp, prompt-ready set.\n"
-        "1. Merge duplicate '[PREFER]' and '[DO_NOT_NITPICK]' entries; keep each record <= 40 words.\n"
-        "2. Elevate patterns reinforced across multiple PRs or stated by core_maintainers.\n"
-        "3. Resolve conflicts in favor of higher AUTHOR_WEIGHT / TRUST_TIER and more recent reviews, "
-        "explicitly preserving '[DO_NOT_NITPICK]' exceptions so downstream review judges suppress noise."
+        "Consolidate maintainer preferences and reviewer waivers into a crisp, prompt-ready set.\n"
+        "1. Merge duplicate '[PREFER]' and '[WAIVER]' entries; keep each record <= 40 words.\n"
+        "2. Elevate patterns reinforced across multiple PRs or stated by senior engineers.\n"
+        "3. On conflict, REPLACE/SUPERSEDE the older or lower-authority stance in favor of higher "
+        "AUTHOR_WEIGHT / TRUST_TIER and newer PR_DATE, explicitly preserving '[WAIVER]' entries so "
+        "downstream review judges suppress false-positive nits."
     )
 
 
@@ -131,11 +152,14 @@ def build_indexed_keys() -> list[dict[str, str]]:
         {"key": "handwritten_weight", "type": "NUMBER"},
         {"key": "combined_weight", "type": "NUMBER"},
         {"key": "review_area", "type": "STRINGLIST"},
+        {"key": "sdk_language", "type": "STRINGLIST"},
     ]
 
 
-def build_memory_record_schema() -> dict[str, Any]:
-    """Return metadataSchema so AgentCore propagates/infers trust and weight attributes onto records."""
+def build_memory_record_schema(repo_languages: list[str] | None = None) -> dict[str, Any]:
+    """Return metadataSchema so AgentCore propagates/infers trust, weight, and language attributes."""
+    allowed_langs = list(dict.fromkeys((repo_languages or DEFAULT_LANGUAGE_VALUES)[:10]))
+    langs_str = ", ".join(allowed_langs)
     return {
         "metadataSchema": [
             {
@@ -168,11 +192,13 @@ def build_memory_record_schema() -> dict[str, Any]:
                         "definition": (
                             "Enforcement severity: 'blocking' for hard standards/invariants to enforce, "
                             "'advisory' for positive maintainer style/process preferences, or "
-                            "'do_not_nitpick' for explicit maintainer waivers and intentional tradeoffs."
+                            "'review_waiver' ONLY for explicit waivers telling reviewers not to flag something."
                         ),
                         "llmExtractionInstruction": (
                             "Classify as 'blocking' for '[RULE]' standards, 'advisory' for '[PREFER]' "
-                            "maintainer preferences, or 'do_not_nitpick' for '[DO_NOT_NITPICK]' waivers."
+                            "preferences, or 'review_waiver' ONLY for '[WAIVER]' exceptions telling "
+                            "reviewers what NOT to nitpick. Coding rules that say 'Do not use X' are "
+                            "'blocking' or 'advisory', NOT 'review_waiver'."
                         ),
                         "validation": {
                             "stringValidation": {"allowedValues": ENFORCEMENT_VALUES}
@@ -249,6 +275,28 @@ def build_memory_record_schema() -> dict[str, Any]:
                     }
                 },
             },
+            {
+                "key": "sdk_language",
+                "type": "STRINGLIST",
+                "extractionType": "LLM_INFERRED",
+                "extractionConfig": {
+                    "llmExtractionConfig": {
+                        "definition": "Programming language(s)/SDK(s) this memory record applies to.",
+                        "llmExtractionInstruction": (
+                            "If this rule/preference is specific to one language (e.g., Python asyncio, "
+                            "Rust tokio, TypeScript types), list ONLY that language. If it is general, "
+                            f"language-agnostic, or cross-SDK, list ALL of [{langs_str}] so single-language "
+                            "queries include it."
+                        ),
+                        "validation": {
+                            "stringListValidation": {
+                                "allowedValues": allowed_langs,
+                                "maxItems": min(len(allowed_langs), 5),
+                            }
+                        },
+                    }
+                },
+            },
         ]
     }
 
@@ -263,7 +311,9 @@ def _record_expiry_block(cfg: AgentCoreMemoryConfig) -> dict[str, Any] | None:
 def build_memory_strategies(cfg: AgentCoreMemoryConfig) -> list[dict[str, Any]]:
     """Construct domain-tuned memoryStrategies for CreateMemory."""
     prefix = cfg.namespace_prefix.rstrip("/")
-    record_schema = build_memory_record_schema() if cfg.enable_metadata_schema else None
+    record_schema = (
+        build_memory_record_schema(cfg.repo_languages) if cfg.enable_metadata_schema else None
+    )
     expiry = _record_expiry_block(cfg)
 
     strategies: list[dict[str, Any]] = []
@@ -280,7 +330,10 @@ def build_memory_strategies(cfg: AgentCoreMemoryConfig) -> list[dict[str, Any]]:
                 "configuration": {
                     "semanticOverride": {
                         "extraction": {
-                            "appendToPrompt": _semantic_extraction_prompt(cfg.domain_context),
+                            "appendToPrompt": _semantic_extraction_prompt(
+                                cfg.domain_context,
+                                cfg.repo_languages,
+                            ),
                             "modelId": cfg.extraction_model_id,
                         },
                         "consolidation": {
@@ -301,13 +354,16 @@ def build_memory_strategies(cfg: AgentCoreMemoryConfig) -> list[dict[str, Any]]:
                 "name": "maintainer_preferences",
                 "description": (
                     "Captures recurring top-maintainer code style, API design, testing, and PR scoping "
-                    "preferences from hand-written review feedback."
+                    "preferences plus explicit reviewer waivers from hand-written review feedback."
                 ),
                 "namespaceTemplates": [f"{prefix}/{{actorId}}/preferences/"],
                 "configuration": {
                     "userPreferenceOverride": {
                         "extraction": {
-                            "appendToPrompt": _preference_extraction_prompt(cfg.domain_context),
+                            "appendToPrompt": _preference_extraction_prompt(
+                                cfg.domain_context,
+                                cfg.repo_languages,
+                            ),
                             "modelId": cfg.extraction_model_id,
                         },
                         "consolidation": {

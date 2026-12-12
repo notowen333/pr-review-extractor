@@ -133,6 +133,10 @@ class AgentCoreMemoryConfig(BaseModel):
     enable_episodic_strategy: bool = False
     enable_metadata_schema: bool = True
     namespace_prefix: str = "/review-knowledge"
+    repo_languages: list[str] = Field(
+        default_factory=lambda: ["python", "typescript", "rust"],
+        description="Languages indexed in sdk_language (max 10); general/cross-SDK rules tag all repo languages.",
+    )
     domain_context: str = (
         "Software engineering pull request code reviews covering architecture, API contracts, "
         "correctness, testing, error handling, security, performance, and repository conventions."

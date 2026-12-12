@@ -35,6 +35,10 @@ memory:
   region: us-east-1
   strategy_mode: custom
   memory_execution_role_arn: null
+  repo_languages:
+    - python
+    - typescript
+    - rust
   domain_context: >
     Pull request code reviews for strands-agents/harness-SDK covering SDK API ergonomics,
     agent/tool lifecycle invariants, async/streaming correctness, error handling, typing,

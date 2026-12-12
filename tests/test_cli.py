@@ -26,7 +26,8 @@ def test_cli_setup_memory_dry_run_and_iam_policy() -> None:
     assert res.exit_code == 0, res.output
     assert "pr_review_standards" in res.output
     assert "maintainer_preferences" in res.output
-    assert "DO_NOT_NITPICK" in res.output
+    assert "review_waiver" in res.output
+    assert "sdk_language" in res.output
 
     iam_res = runner.invoke(app, ["iam-policy", "-c", str(HARNESS_CONFIG), "--account-id", "123456789012"])
     assert iam_res.exit_code == 0, iam_res.output
