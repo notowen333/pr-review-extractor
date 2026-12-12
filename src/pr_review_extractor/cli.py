@@ -399,6 +399,7 @@ def query_cmd(
     area: Annotated[str | None, typer.Option("--area", help="Filter review_area (correctness, design-api, security-reliability, performance, testing, maintainability).")] = None,
     language: Annotated[str | None, typer.Option("--language", help="Filter sdk_language (e.g. python, typescript, rust).")] = None,
     top_k: Annotated[int, typer.Option("--top-k", help="Maximum records to retrieve.")] = 10,
+    min_score: Annotated[float | None, typer.Option("--min-score", help="Drop semantic hits below this similarity score (e.g. 0.45).")] = None,
 ) -> None:
     """Query extracted PR review knowledge from AgentCore Memory with weight/authority/language filters."""
     cfg = _load_cfg(config)
@@ -412,6 +413,7 @@ def query_cmd(
         review_area=area,
         sdk_language=language,
         top_k=top_k,
+        min_score=min_score,
     )
     console.print_json(json.dumps(records, indent=2, default=str))
 

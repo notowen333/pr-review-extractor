@@ -480,6 +480,7 @@ class AgentCoreReviewIngestor:
         review_area: str | None = None,
         sdk_language: str | None = None,
         top_k: int = 10,
+        min_score: float | None = None,
     ) -> list[dict[str, Any]]:
         """Retrieve relevant PR review memories with weight/tier/enforcement/language filters (Call 2)."""
         namespace = self._resolve_namespace(strategy)
@@ -504,4 +505,7 @@ class AgentCoreReviewIngestor:
             searchCriteria=search_criteria,
             **{ns_key: namespace},
         )
-        return list(resp.get("memoryRecordSummaries") or [])
+        summaries = list(resp.get("memoryRecordSummaries") or [])
+        if min_score is not None:
+            summaries = [s for s in summaries if float(s.get("score") or 0.0) >= min_score]
+        return summaries

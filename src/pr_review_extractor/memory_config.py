@@ -58,7 +58,8 @@ def _semantic_extraction_prompt(domain_context: str, repo_languages: list[str]) 
         "unless the symbol is a stable public SDK API.\n"
         f"5. Language scoping ({langs_str}): tag sdk_language with ONLY the specific language(s) a rule "
         f"applies to; if a rule is language-agnostic or cross-SDK, tag ALL of [{langs_str}].\n"
-        "6. Ignore ephemeral PR-specific trivia and leave soft style/process tastes or review waivers "
+        "6. Ignore ephemeral PR-specific trivia, git/branch housekeeping (rebasing or merging main, "
+        "updating PR description test counts), and leave soft style/process tastes or review waivers "
         "to the preference strategy.\n"
         "Output format (strict & compact so the top rules fit cleanly in a review prompt):\n"
         "- Emit 1 concise record per distinct rule using: "
@@ -108,7 +109,8 @@ def _preference_extraction_prompt(domain_context: str, repo_languages: list[str]
         "4. Keep each record compact (<= 40 words): "
         "'[PREFER] <preference>. Context: <when>. Why: <reason>.' OR "
         "'[WAIVER] <what reviewers should NOT flag>. Context: <when>. Why: <intentional tradeoff>.'\n"
-        "5. Never extract generic truisms ('write clean code')."
+        "5. Never extract generic truisms ('write clean code') or git/branch housekeeping "
+        "(rebasing onto main, updating PR description test counts)."
     )
 
 

@@ -78,3 +78,8 @@ Living record of empirical findings, corpus benchmarks, architecture adjustments
   2. Prohibited broad umbrella/grab-bag merges in both consolidation prompts (zero grab-bag blobs left; plain native TS, Rust, and Python queries returned 5/5 crisp atomic rules).
   3. Aligned both consolidation prompts on the identical supersede tie-breaker (`PR_DATE` wins unless overriding an older `senior` rule): both `standards` and `preferences` now agree cleanly on `invocation_state` (*share by reference*).
   4. Total corpus cut in half (`480 → 245` records, `47%` senior vs `34%` before), `100%` language-tagged, `11/11` pure `review_waiver`.
+- **Live open-PR evaluation (4 unseen PRs against `SWS8Cy51PE`, plain native queries with no tier/weight filters):**
+  - `#7051` (*auxiliary model call hook pair*): bullseye (`0.547`, `4/5` senior — lazy async generator before `BeforeAuxiliaryModelCallEvent`, `After` hook skip on cancel, `stop_loop` naming).
+  - `#7040` (*TS direct tool call `cancel()`*): bullseye (`0.471` — `controller.abort()` in tool callback `finally`).
+  - `#7038` & `#7069` (unseen topics in 500-PR slice): padded `top_k=5` scored `0.38–0.44` and surfaced two PR-hygiene rules (*rebase onto main*, *update PR description test counts*).
+  - **Fix:** Added explicit git/PR-hygiene exclusions to Decider + extraction prompts and optional `--min-score` (`0.45` recommended) on `query`.

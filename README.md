@@ -80,7 +80,7 @@ uv run pr-review-extractor decider-cleanup --endpoint <ENDPOINT_NAME> --region u
 uv run pr-review-extractor playbook -c configs/harness-sdk.yaml --memory-id <ID> --language python --enforcement blocking --max-records 25
 
 # Call 2: change-specific lookup filtered to TypeScript (+ cross-SDK rules; defaults to atomic standards)
-uv run pr-review-extractor query "streaming cancellation" -c configs/harness-sdk.yaml --memory-id <ID> --language typescript
+uv run pr-review-extractor query "streaming cancellation" -c configs/harness-sdk.yaml --memory-id <ID> --language typescript --min-score 0.45
 
 # Call 3: judge check against explicit reviewer waivers
 uv run pr-review-extractor query "abstract helper into base class" -c configs/harness-sdk.yaml --memory-id <ID> --strategy preferences --enforcement review_waiver --language python
