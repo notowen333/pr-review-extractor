@@ -19,10 +19,9 @@ AuthorAssociation = Literal[
 ]
 
 TrustTier = Literal[
-    "senior_engineer",
-    "core_maintainer",
-    "maintainer",
-    "trusted_contributor",
+    "senior",
+    "high_volume",
+    "team",
     "untrusted",
 ]
 

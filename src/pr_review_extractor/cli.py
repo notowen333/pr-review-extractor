@@ -368,7 +368,7 @@ def playbook_cmd(
     memory_id: Annotated[str, typer.Option("--memory-id", help="AgentCore Memory ID.")],
     strategy: Annotated[str, typer.Option("--strategy", help="all | standards | preferences | reflections")] = "all",
     min_weight: Annotated[float | None, typer.Option("--min-weight", help="Filter combined_weight >= value.")] = None,
-    trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (e.g. core_maintainer).")] = None,
+    trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (senior | high_volume | team).")] = None,
     enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | do_not_nitpick")] = None,
     max_records: Annotated[int, typer.Option("--max-records", help="Max playbook records to list.")] = 60,
 ) -> None:
@@ -392,7 +392,7 @@ def query_cmd(
     memory_id: Annotated[str, typer.Option("--memory-id", help="AgentCore Memory ID.")],
     strategy: Annotated[str, typer.Option("--strategy", help="standards | preferences | reflections | all")] = "standards",
     min_weight: Annotated[float | None, typer.Option("--min-weight", help="Filter combined_weight >= value.")] = None,
-    trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (e.g. core_maintainer).")] = None,
+    trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (senior | high_volume | team).")] = None,
     enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | do_not_nitpick")] = None,
     area: Annotated[str | None, typer.Option("--area", help="Filter review_area (correctness, design-api, security-reliability, performance, testing, maintainability).")] = None,
     top_k: Annotated[int, typer.Option("--top-k", help="Maximum records to retrieve.")] = 10,

@@ -98,11 +98,13 @@ def test_bot_detection_catches_known_bots_and_extra_patterns() -> None:
 
 def test_hybrid_trust_ranks_maintainers_above_contributors_and_drops_bots() -> None:
     repo = _build_sample_repo()
-    profiles = score_contributors(repo, TrustConfig())
+    profiles = score_contributors(repo, TrustConfig(senior_engineers=["alice"]))
 
     assert profiles["alice"].trusted is True
-    assert profiles["alice"].tier == "core_maintainer"
+    assert profiles["alice"].tier == "senior"
+    assert profiles["alice"].author_weight == 1.0
     assert profiles["bob"].trusted is True
+    assert profiles["bob"].tier == "high_volume"
     assert profiles["alice"].author_weight > profiles["bob"].author_weight
 
     assert profiles["coderabbitai[bot]"].trusted is False
@@ -118,7 +120,7 @@ def test_manual_overrides_and_allowlist_mode() -> None:
     cfg = TrustConfig(
         require_allowlist=True,
         users={
-            "bob": UserTrustOverride(tier="core_maintainer", weight=0.96),
+            "bob": UserTrustOverride(tier="senior", weight=0.96),
             "alice": UserTrustOverride(trusted=False),
         },
     )
@@ -126,7 +128,7 @@ def test_manual_overrides_and_allowlist_mode() -> None:
 
     assert profiles["bob"].trusted is True
     assert profiles["bob"].author_weight == 0.96
-    assert profiles["bob"].tier == "core_maintainer"
+    assert profiles["bob"].tier == "senior"
     assert profiles["bob"].override_applied is True
 
     assert profiles["alice"].trusted is False

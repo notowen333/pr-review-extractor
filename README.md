@@ -16,7 +16,7 @@ flowchart LR
 ```
 
 **Ingestion rules:**
-- **Who gets in:** Only non-bot contributors with `author_weight >= 0.45` (from `authorAssociation`, `mergedBy`, `CODEOWNERS`, commits, reviews, or `trust.users` overrides). PR self-comments are never standalone units—only kept as reply context inside a trusted reviewer's thread.
+- **Who gets in:** Non-bot contributors in 3 discrete buckets: **`senior` (`1.00`)** from `trust.senior_engineers`, **`high_volume` (`0.78`)** for active org/collab reviewers (`≥50` merges or `≥100` reviews), and **`team` (`0.65`)** for the rest of active org members (`≥3` merges, `≥5` reviews, or `≥10` commits). PR self-comments are never standalone units—only kept as reply context inside a trusted reviewer's thread.
 - **What gets dropped:** Draft PRs, empty/LGTM/emoji approvals, slash/bot commands, comments repeated verbatim across ≥3 PRs, and—when Stage-2 Decider is off—pure ```` ```suggestion ```` blocks/code dumps/AI templates. With Stage-2 Decider on, terse comments pass Stage 1 and are kept/dropped by calibrated Decider probabilities (`generalizable`, `handwritten`, `ephemeral_noise`).
 - **Weighting & cutoff:** `combined_weight = author_weight × handwritten_score × boosts` (`CHANGES_REQUESTED`, inline diff, `CODEOWNER` path match, multi-turn thread, mild recency decay). Units below `min_weight` (`0.30`) are dropped; survivors are ranked highest-weight first.
 - **Event shaping & idempotency:** Grouped per PR (`actorId = repo:<owner>/<repo>`, `sessionId = pr-<N>`, capped at `15` units/PR and chunked at `18k` chars). Each turn pairs `ASSISTANT` (PR diff context) with `USER` (trusted maintainer comment + `[REVIEW_METADATA ...]` weight header) and uses a deterministic `clientToken` so re-runs don't duplicate events.
@@ -101,7 +101,7 @@ uv run pr-review-extractor query "abstract helper into base class" -c configs/ha
 
 ### Trust & Weighting Signals
 
-- **Author trust (`trust.py`):** drops bots/AI reviewers; combines GitHub `authorAssociation`, `mergedBy` count, `CODEOWNERS`, log-scaled commits, and review activity, plus manual overrides under `trust.users`.
+- **Author trust (`trust.py`):** drops bots/AI reviewers and assigns 3 discrete buckets: `senior` (`1.00`, configured in `trust.senior_engineers`), `high_volume` (`0.78`), and `team` (`0.65`), plus optional per-user overrides under `trust.users`.
 - **Hand-written score (`weighting.py`):** scores human prose depth, rationale keywords, and inline code refs; penalizes pure ```` ```suggestion ```` blocks, code dumps, AI templates, and cross-PR repeated macros.
 - **Combined weight:** `author_weight × handwritten_score` × context boosts (`CHANGES_REQUESTED`, inline diff thread, `CODEOWNER` file match, multi-turn thread, recency decay).
 

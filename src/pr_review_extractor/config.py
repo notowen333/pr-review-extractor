@@ -17,18 +17,25 @@ class UserTrustOverride(BaseModel):
 
     trusted: bool | None = None
     weight: float | None = Field(default=None, ge=0.0, le=1.0)
-    tier: Literal["senior_engineer", "core_maintainer", "maintainer", "trusted_contributor"] | None = None
+    tier: Literal["senior", "high_volume", "team"] | None = None
     note: str = ""
 
 
 class TrustConfig(BaseModel):
-    """Controls how trusted contributors and author weights are determined."""
+    """Discrete 3-bucket contributor trust configuration (senior / high_volume / team)."""
 
-    min_author_trust: float = Field(default=0.32, ge=0.0, le=1.0)
+    senior_engineers: list[str] = Field(default_factory=list)
     require_allowlist: bool = False
     users: dict[str, UserTrustOverride] = Field(default_factory=dict)
     exclude_users: list[str] = Field(default_factory=list)
     extra_bot_patterns: list[str] = Field(default_factory=list)
+
+    @field_validator("senior_engineers", "exclude_users", mode="before")
+    @classmethod
+    def _normalize_login_list(cls, value: list[str] | None) -> list[str]:
+        if not value:
+            return []
+        return [u.lower().lstrip("@") for u in value]
 
     @field_validator("users", mode="before")
     @classmethod
@@ -36,13 +43,6 @@ class TrustConfig(BaseModel):
         if not value:
             return {}
         return {k.lower().lstrip("@"): v for k, v in value.items()}
-
-    @field_validator("exclude_users", mode="before")
-    @classmethod
-    def _normalize_excludes(cls, value: list[str] | None) -> list[str]:
-        if not value:
-            return []
-        return [u.lower().lstrip("@") for u in value]
 
 
 class WeightingConfig(BaseModel):

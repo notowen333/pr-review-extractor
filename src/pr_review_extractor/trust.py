@@ -1,8 +1,7 @@
-"""Hybrid contributor trust scoring combining GitHub signals, CODEOWNERS, and config overrides."""
+"""Discrete 3-bucket contributor trust scoring: senior (1.0) / high_volume (0.78) / team (0.65)."""
 
 from __future__ import annotations
 
-import math
 import re
 
 from pr_review_extractor.codeowners import all_individual_codeowners
@@ -27,16 +26,21 @@ ASSOCIATION_RANK: dict[AuthorAssociation, int] = {
     "OWNER": 5,
 }
 
-ASSOCIATION_SCORE: dict[AuthorAssociation, float] = {
-    "OWNER": 1.00,
-    "MEMBER": 0.85,
-    "COLLABORATOR": 0.75,
-    "CONTRIBUTOR": 0.35,
-    "FIRST_TIME_CONTRIBUTOR": 0.05,
-    "FIRST_TIMER": 0.05,
-    "MANNEQUIN": 0.0,
-    "NONE": 0.0,
+TEAM_ASSOCIATIONS: set[AuthorAssociation] = {"OWNER", "MEMBER", "COLLABORATOR"}
+
+TIER_WEIGHTS: dict[TrustTier, float] = {
+    "senior": 1.00,
+    "high_volume": 0.78,
+    "team": 0.65,
+    "untrusted": 0.00,
 }
+
+# Activity gates for automatic classification of org/repo team members
+HIGH_VOLUME_MIN_MERGES = 50
+HIGH_VOLUME_MIN_REVIEWS = 100
+TEAM_MIN_MERGES = 3
+TEAM_MIN_REVIEWS = 5
+TEAM_MIN_COMMITS = 10
 
 DEFAULT_BOT_PATTERNS: tuple[str, ...] = (
     r".*\[bot\]$",
@@ -88,44 +92,17 @@ def _higher_association(a: AuthorAssociation, b: AuthorAssociation) -> AuthorAss
     return a if ASSOCIATION_RANK.get(a, 0) >= ASSOCIATION_RANK.get(b, 0) else b
 
 
-def _log_normalize(value: int, max_value: int) -> float:
-    if value <= 0 or max_value <= 0:
-        return 0.0
-    return min(1.0, math.log1p(value) / math.log1p(max_value))
-
-
-# Auto-discovered non-senior contributors scale into [0.0, 0.72] so explicit
-# senior_engineer overrides (1.00) carry ~1.4x-2.5x stronger weight than other tiers.
-MAX_AUTO_AUTHOR_WEIGHT = 0.72
-CORE_MAINTAINER_THRESHOLD = 0.58
-MAINTAINER_THRESHOLD = 0.45
-
-SIGNAL_WEIGHTS = {
-    "association": 0.35,
-    "merge_authority": 0.25,
-    "codeowners": 0.15,
-    "commit_activity": 0.15,
-    "review_activity": 0.10,
-}
-
-
-def _tier_from_weight(weight: float, trusted: bool) -> TrustTier:
-    if not trusted:
-        return "untrusted"
-    if weight >= CORE_MAINTAINER_THRESHOLD:
-        return "core_maintainer"
-    if weight >= MAINTAINER_THRESHOLD:
-        return "maintainer"
-    return "trusted_contributor"
-
-
 def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContributorStats]:
     """Aggregate repository-wide signals for every contributor observed in the repo."""
     stats: dict[str, RepoContributorStats] = {}
     codeowner_map = all_individual_codeowners(scraped.codeowners_rules)
     collaborator_set = {login.lower() for login in scraped.collaborator_logins}
 
-    def ensure(login: str, user_type: str = "User", association: AuthorAssociation = "NONE") -> RepoContributorStats:
+    def ensure(
+        login: str,
+        user_type: str = "User",
+        association: AuthorAssociation = "NONE",
+    ) -> RepoContributorStats:
         key = login.lower().lstrip("@")
         if key not in stats:
             stats[key] = RepoContributorStats(
@@ -147,7 +124,6 @@ def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContr
     def observe_user(user: GitHubUser) -> RepoContributorStats:
         return ensure(user.normalized_login, user.user_type, user.author_association)
 
-    # Seed from REST metadata (commits, collaborators, CODEOWNERS)
     for login, count in scraped.contributor_commits.items():
         entry = ensure(login)
         entry.commit_count = max(entry.commit_count, count)
@@ -156,7 +132,6 @@ def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContr
     for login in codeowner_map:
         ensure(login)
 
-    # Aggregate PR review & merge history
     for pr in scraped.pull_requests:
         pr_author = observe_user(pr.author)
         if pr.state == "MERGED":
@@ -190,39 +165,44 @@ def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContr
     return stats
 
 
+def _auto_tier(st: RepoContributorStats) -> TrustTier:
+    """Assign discrete automatic tier for a non-bot, non-override contributor."""
+    if st.best_association not in TEAM_ASSOCIATIONS and not st.in_codeowners:
+        return "untrusted"
+
+    if (
+        st.best_association == "OWNER"
+        or st.in_codeowners
+        or st.merged_prs_count >= HIGH_VOLUME_MIN_MERGES
+        or st.reviews_given >= HIGH_VOLUME_MIN_REVIEWS
+    ):
+        return "high_volume"
+
+    if (
+        st.merged_prs_count >= TEAM_MIN_MERGES
+        or st.reviews_given >= TEAM_MIN_REVIEWS
+        or st.commit_count >= TEAM_MIN_COMMITS
+    ):
+        return "team"
+
+    return "untrusted"
+
+
 def score_contributors(
     scraped: ScrapedRepository,
     config: TrustConfig,
 ) -> dict[str, ContributorTrustProfile]:
-    """Compute trust profiles and author weights for all contributors in a repository."""
+    """Assign discrete trust buckets (senior / high_volume / team / untrusted) to contributors."""
     all_stats = collect_contributor_stats(scraped)
 
-    # Also ensure manually configured users appear even if absent from scraped window
-    for login in config.users:
+    senior_set = set(config.senior_engineers)
+    excluded_set = set(config.exclude_users)
+
+    # Ensure manually listed users appear even if absent from scraped PR window
+    for login in senior_set | set(config.users.keys()):
         if login not in all_stats:
             all_stats[login] = RepoContributorStats(login=login)
 
-    # Compute normalization maxima over non-bot accounts so bots don't skew commit/merge scales
-    human_stats = [
-        st
-        for st in all_stats.values()
-        if not is_bot_account(st.login, st.user_type, config.extra_bot_patterns)
-    ]
-    max_merges = max((st.merged_prs_count for st in human_stats), default=0)
-    max_commits = max((st.commit_count for st in human_stats), default=0)
-    max_reviews = max(
-        (st.reviews_given + st.changes_requested_given for st in human_stats),
-        default=0,
-    )
-    # If CODEOWNERS only contains @org/team entries (no individual logins), redistribute its weight
-    has_individual_codeowners = any(st.in_codeowners for st in human_stats)
-    active_weights = dict(SIGNAL_WEIGHTS)
-    if not has_individual_codeowners:
-        active_weights["codeowners"] = 0.0
-    total_w = sum(active_weights.values()) or 1.0
-    active_weights = {k: v / total_w for k, v in active_weights.items()}
-
-    excluded_set = set(config.exclude_users)
     profiles: dict[str, ContributorTrustProfile] = {}
 
     for login, st in sorted(all_stats.items()):
@@ -242,12 +222,17 @@ def score_contributors(
                 best_association=st.best_association,
                 in_codeowners=st.in_codeowners,
                 codeowner_patterns=st.codeowner_patterns,
-                signal_breakdown={},
                 stats=st,
             )
             continue
 
-        if bot and not (override and override.trusted is True):
+        is_senior_listed = login in senior_set
+        explicit_allow = is_senior_listed or (
+            override is not None
+            and (override.trusted is True or override.weight is not None or override.tier is not None)
+        )
+
+        if bot and not explicit_allow:
             profiles[login] = ContributorTrustProfile(
                 login=login,
                 trusted=False,
@@ -260,83 +245,55 @@ def score_contributors(
                 best_association=st.best_association,
                 in_codeowners=st.in_codeowners,
                 codeowner_patterns=st.codeowner_patterns,
-                signal_breakdown={},
                 stats=st,
             )
             continue
 
-        assoc_sig = ASSOCIATION_SCORE.get(st.best_association, 0.0)
-        merge_sig = _log_normalize(st.merged_prs_count, max_merges)
-        codeowners_sig = 1.0 if st.in_codeowners else 0.0
-        commit_sig = _log_normalize(st.commit_count, max_commits)
-        review_sig = _log_normalize(st.reviews_given + st.changes_requested_given, max_reviews)
+        if config.require_allowlist and not explicit_allow:
+            profiles[login] = ContributorTrustProfile(
+                login=login,
+                trusted=False,
+                is_bot=bot,
+                excluded=True,
+                exclusion_reason="not_in_allowlist",
+                author_weight=0.0,
+                tier="untrusted",
+                override_applied=False,
+                best_association=st.best_association,
+                in_codeowners=st.in_codeowners,
+                codeowner_patterns=st.codeowner_patterns,
+                stats=st,
+            )
+            continue
 
-        raw_auto = (
-            active_weights["association"] * assoc_sig
-            + active_weights["merge_authority"] * merge_sig
-            + active_weights["codeowners"] * codeowners_sig
-            + active_weights["commit_activity"] * commit_sig
-            + active_weights["review_activity"] * review_sig
-        )
-        auto_score = round(min(MAX_AUTO_AUTHOR_WEIGHT, max(0.0, raw_auto * MAX_AUTO_AUTHOR_WEIGHT)), 4)
-
-        breakdown = {
-            "association": round(assoc_sig, 4),
-            "merge_authority": round(merge_sig, 4),
-            "codeowners": round(codeowners_sig, 4),
-            "commit_activity": round(commit_sig, 4),
-            "review_activity": round(review_sig, 4),
-            "auto_score": auto_score,
-        }
-
-        author_weight = auto_score
-        override_applied = False
-        explicit_allow = override is not None and (
-            override.trusted is True or override.weight is not None or override.tier is not None
-        )
-
-        if override is not None:
-            override_applied = True
-            if override.weight is not None:
-                author_weight = override.weight
-
-        if config.require_allowlist:
-            trusted = explicit_allow and author_weight > 0.0
-        else:
-            trusted = explicit_allow or (author_weight >= config.min_author_trust)
-
-        if explicit_allow and override is not None and override.weight is None:
-            if override.tier == "senior_engineer":
-                author_weight = 1.0
-            elif override.tier == "core_maintainer":
-                author_weight = max(author_weight, 0.65)
-            elif override.tier == "maintainer":
-                author_weight = max(author_weight, 0.50)
-            else:
-                author_weight = max(author_weight, config.min_author_trust)
-
-        author_weight = round(min(1.0, max(0.0, author_weight)), 4)
-
-        if override is not None and override.tier is not None and trusted:
+        if override and override.tier is not None:
             tier: TrustTier = override.tier
+        elif is_senior_listed:
+            tier = "senior"
         else:
-            tier = _tier_from_weight(author_weight, trusted)
+            auto = _auto_tier(st)
+            tier = auto if auto != "untrusted" else ("team" if explicit_allow else "untrusted")
+
+        weight = (
+            override.weight
+            if (override is not None and override.weight is not None)
+            else TIER_WEIGHTS[tier]
+        )
+        trusted = tier != "untrusted" and weight > 0.0
 
         profiles[login] = ContributorTrustProfile(
             login=login,
             trusted=trusted,
             is_bot=bot,
             excluded=not trusted,
-            exclusion_reason=None if trusted else (
-                "not_in_allowlist" if config.require_allowlist else "below_trust_threshold"
-            ),
-            author_weight=author_weight,
-            tier=tier,
-            override_applied=override_applied,
+            exclusion_reason=None if trusted else "below_trust_threshold",
+            author_weight=round(min(1.0, max(0.0, weight)), 4),
+            tier=tier if trusted else "untrusted",
+            override_applied=explicit_allow,
             best_association=st.best_association,
             in_codeowners=st.in_codeowners,
             codeowner_patterns=st.codeowner_patterns,
-            signal_breakdown=breakdown,
+            signal_breakdown={"bucket_weight": TIER_WEIGHTS[tier]},
             stats=st,
         )
 

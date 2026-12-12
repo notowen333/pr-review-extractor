@@ -2,7 +2,7 @@
 repo: owner/repository
 
 trust:
-  users: {}
+  senior_engineers: []
   exclude_users: []
 
 decider:

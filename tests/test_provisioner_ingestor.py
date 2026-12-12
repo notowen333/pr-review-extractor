@@ -144,7 +144,7 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
         pr_state="MERGED",
         kind="review_thread",
         primary_author="alice",
-        trust_tier="core_maintainer",
+        trust_tier="senior",
         author_weight=0.95,
         handwritten_score=0.90,
         combined_weight=0.94,
@@ -161,7 +161,7 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
                 author="alice",
                 is_pr_author=False,
                 is_trusted_reviewer=True,
-                trust_tier="core_maintainer",
+                trust_tier="senior",
                 author_weight=0.95,
                 body="Never swallow asyncio.CancelledError because callers rely on structured cancellation.",
                 created_at=now,
@@ -186,7 +186,7 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     # First turn is ASSISTANT (PR diff context), second turn is USER (trusted maintainer feedback)
     assert events[0].payload[0]["conversational"]["role"] == "ASSISTANT"
     assert events[0].payload[1]["conversational"]["role"] == "USER"
-    assert "TRUST_TIER=core_maintainer" in events[0].payload[1]["conversational"]["content"]["text"]
+    assert "TRUST_TIER=senior" in events[0].payload[1]["conversational"]["content"]["text"]
 
     memory_id = "strands_harness_sdk_pr_reviews-AbCdEf1234"
     fake_data = FakeDataClient()
@@ -213,7 +213,7 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
         "async cancellation",
         strategy="standards",
         min_combined_weight=0.75,
-        trust_tier="core_maintainer",
+        trust_tier="senior",
         enforcement="blocking",
         review_area="correctness",
     )
