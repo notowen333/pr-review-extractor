@@ -6,18 +6,14 @@ from typing import Any
 
 from pr_review_extractor.config import AgentCoreMemoryConfig
 
-# AWS AgentCore stringListValidation.allowedValues allows at most 10 entries
+# Six orthogonal review areas grounded in CodeRabbit, Qodo, Greptile, and Google Eng-Practices
 REVIEW_AREA_VALUES: list[str] = [
-    "api-design",
-    "architecture",
-    "async-concurrency",
-    "backwards-compatibility",
-    "error-handling",
+    "correctness",
+    "design-api",
+    "security-reliability",
     "performance",
-    "security",
-    "style-naming",
     "testing",
-    "typing",
+    "maintainability",
 ]
 
 TRUST_TIER_VALUES: list[str] = [
@@ -26,10 +22,11 @@ TRUST_TIER_VALUES: list[str] = [
     "trusted_contributor",
 ]
 
-POLARITY_VALUES: list[str] = [
-    "ENFORCE",
-    "PREFER",
-    "DO_NOT_NITPICK",
+# Orthogonal enforcement/severity axis (Google Blocking vs Nit, Greptile P0-P2 / noise suppression)
+ENFORCEMENT_VALUES: list[str] = [
+    "blocking",
+    "advisory",
+    "do_not_nitpick",
 ]
 
 
@@ -129,7 +126,7 @@ def build_indexed_keys() -> list[dict[str, str]]:
     return [
         {"key": "repo", "type": "STRING"},
         {"key": "trust_tier", "type": "STRING"},
-        {"key": "polarity", "type": "STRING"},
+        {"key": "enforcement", "type": "STRING"},
         {"key": "author_weight", "type": "NUMBER"},
         {"key": "handwritten_weight", "type": "NUMBER"},
         {"key": "combined_weight", "type": "NUMBER"},
@@ -163,22 +160,22 @@ def build_memory_record_schema() -> dict[str, Any]:
                 },
             },
             {
-                "key": "polarity",
+                "key": "enforcement",
                 "type": "STRING",
                 "extractionType": "LLM_INFERRED",
                 "extractionConfig": {
                     "llmExtractionConfig": {
                         "definition": (
-                            "Whether this record is a hard standard to enforce (ENFORCE), "
-                            "a positive style/design preference (PREFER), or an intentional "
-                            "exception / anti-nitpick rule to suppress noise (DO_NOT_NITPICK)."
+                            "Enforcement severity: 'blocking' for hard standards/invariants to enforce, "
+                            "'advisory' for positive maintainer style/process preferences, or "
+                            "'do_not_nitpick' for explicit maintainer waivers and intentional tradeoffs."
                         ),
                         "llmExtractionInstruction": (
-                            "Classify as ENFORCE for '[RULE]' standards, PREFER for '[PREFER]' "
-                            "maintainer tastes, or DO_NOT_NITPICK for '[DO_NOT_NITPICK]' waivers/exceptions."
+                            "Classify as 'blocking' for '[RULE]' standards, 'advisory' for '[PREFER]' "
+                            "maintainer preferences, or 'do_not_nitpick' for '[DO_NOT_NITPICK]' waivers."
                         ),
                         "validation": {
-                            "stringValidation": {"allowedValues": POLARITY_VALUES}
+                            "stringValidation": {"allowedValues": ENFORCEMENT_VALUES}
                         },
                     }
                 },

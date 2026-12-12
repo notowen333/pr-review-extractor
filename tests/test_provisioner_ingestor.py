@@ -75,7 +75,7 @@ class FakeDataClient:
                 {
                     "memoryRecordId": "rec-1",
                     "content": {"text": "[RULE] Never swallow asyncio.CancelledError."},
-                    "metadata": {"polarity": {"stringValue": "ENFORCE"}},
+                    "metadata": {"enforcement": {"stringValue": "blocking"}},
                 }
             ]
         }
@@ -208,14 +208,14 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     # Validate idempotent clientToken stability
     assert ingestor.build_create_event_kwargs(events[0])["clientToken"] == fake_data.events_sent[0]["clientToken"]
 
-    # Validate RetrieveMemoryRecords request with weight/tier/polarity/area metadata filters
+    # Validate RetrieveMemoryRecords request with weight/tier/enforcement/area metadata filters
     records = ingestor.query_review_knowledge(
         "async cancellation",
         strategy="standards",
         min_combined_weight=0.75,
         trust_tier="core_maintainer",
-        polarity="ENFORCE",
-        review_area="async-concurrency",
+        enforcement="blocking",
+        review_area="correctness",
     )
     assert len(records) == 1
     q_report = validator.validate(fake_data.queries_sent[0], retrieve_shape)
@@ -226,7 +226,7 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     playbook = ingestor.list_review_playbook(
         strategy="all",
         min_combined_weight=0.70,
-        polarity="DO_NOT_NITPICK",
+        enforcement="do_not_nitpick",
     )
     assert len(playbook) == 1
     l_report = validator.validate(fake_data.list_calls[0], list_shape)

@@ -317,7 +317,7 @@ class AgentCoreReviewIngestor:
         *,
         min_combined_weight: float | None = None,
         trust_tier: str | None = None,
-        polarity: str | None = None,
+        enforcement: str | None = None,
         review_area: str | None = None,
     ) -> list[dict[str, Any]]:
         filters: list[dict[str, Any]] = []
@@ -337,12 +337,12 @@ class AgentCoreReviewIngestor:
                     "right": {"metadataValue": {"stringValue": trust_tier}},
                 }
             )
-        if polarity is not None:
+        if enforcement is not None:
             filters.append(
                 {
-                    "left": {"metadataKey": "polarity"},
+                    "left": {"metadataKey": "enforcement"},
                     "operator": "EQUALS_TO",
-                    "right": {"metadataValue": {"stringValue": polarity}},
+                    "right": {"metadataValue": {"stringValue": enforcement}},
                 }
             )
         if review_area is not None:
@@ -372,7 +372,7 @@ class AgentCoreReviewIngestor:
         strategy: str = "all",
         min_combined_weight: float | None = None,
         trust_tier: str | None = None,
-        polarity: str | None = None,
+        enforcement: str | None = None,
         review_area: str | None = None,
         max_records: int = 100,
     ) -> list[dict[str, Any]]:
@@ -381,7 +381,7 @@ class AgentCoreReviewIngestor:
         filters = self._build_metadata_filters(
             min_combined_weight=min_combined_weight,
             trust_tier=trust_tier,
-            polarity=polarity,
+            enforcement=enforcement,
             review_area=review_area,
         )
         records: list[dict[str, Any]] = []
@@ -415,16 +415,16 @@ class AgentCoreReviewIngestor:
         strategy: str = "standards",
         min_combined_weight: float | None = None,
         trust_tier: str | None = None,
-        polarity: str | None = None,
+        enforcement: str | None = None,
         review_area: str | None = None,
         top_k: int = 10,
     ) -> list[dict[str, Any]]:
-        """Retrieve extracted long-term PR review memories with optional weight/tier/polarity filters."""
+        """Retrieve extracted long-term PR review memories with optional weight/tier/enforcement filters."""
         namespace = self._resolve_namespace(strategy)
         filters = self._build_metadata_filters(
             min_combined_weight=min_combined_weight,
             trust_tier=trust_tier,
-            polarity=polarity,
+            enforcement=enforcement,
             review_area=review_area,
         )
 
