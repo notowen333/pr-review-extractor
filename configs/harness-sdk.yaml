@@ -6,12 +6,32 @@ scrape:
   since: null
 
 trust:
-  # Optional manual overrides (auto-discovered from GitHub signals + CODEOWNERS by default)
-  users: {}
-  #   alice:
-  #     tier: core_maintainer
+  # Senior engineers pinned at maximum core_maintainer authority; other maintainers auto-discovered
+  users:
+    zastrowm:
+      tier: core_maintainer
+      weight: 1.0
+      note: "Mackenzie Zastrow — senior engineer"
+    unshure:
+      tier: core_maintainer
+      weight: 1.0
+      note: "Nick Clegg — senior engineer"
+    pgrayy:
+      tier: core_maintainer
+      weight: 1.0
+      note: "Patrick Gray — senior engineer"
+    arronbailiss:
+      tier: core_maintainer
+      weight: 1.0
+      note: "Arron Bailiss — senior engineer"
+    mkmeral:
+      tier: core_maintainer
+      weight: 1.0
+      note: "Murat Kaan Meral — senior engineer"
   exclude_users:
     - strandly-the-agent
+    - strands-agent
+    - agent-of-mkmeral
   extra_bot_patterns:
     - "^strands-.*bot$"
 
