@@ -281,7 +281,7 @@ def score_cmd(
 @app.command("decider-cleanup")
 def decider_cleanup_cmd(
     endpoint: Annotated[str, typer.Option("--endpoint", help="SageMaker endpoint name to delete.")],
-    region: Annotated[str, typer.Option("--region", help="AWS region.")] = "us-west-2",
+    region: Annotated[str, typer.Option("--region", help="AWS region.")] = "us-east-1",
 ) -> None:
     """Safety cleanup: delete a Strands Decider SageMaker endpoint, its config, and model."""
     deleted = delete_sagemaker_endpoint_resources(endpoint, region)

@@ -42,6 +42,7 @@ DEFAULT_BOT_PATTERNS: tuple[str, ...] = (
     r".*\[bot\]$",
     r".*[-_]bot$",
     r".*[-_]agent$",
+    r"^agent[-_]",
     r"^dependabot",
     r"^renovate",
     r"^github-actions$",

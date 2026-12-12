@@ -84,7 +84,7 @@ def test_preset_yaml_configs_load_cleanly() -> None:
 
 
 def test_iam_policy_builder_includes_inference_profile_and_foundation_model() -> None:
-    cfg = AgentCoreMemoryConfig(region="us-west-2")
+    cfg = AgentCoreMemoryConfig(region="us-east-1")
     policies = build_execution_role_policies(cfg, account_id="123456789012")
     trust = policies["trust_policy"]["Statement"][0]
     assert trust["Principal"]["Service"] == "bedrock-agentcore.amazonaws.com"

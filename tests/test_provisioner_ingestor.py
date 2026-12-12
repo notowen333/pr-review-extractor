@@ -40,7 +40,7 @@ class FakeControlClient:
             "memory": {
                 "id": memoryId,
                 "name": "strands_harness_sdk_pr_reviews",
-                "arn": f"arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/{memoryId}",
+                "arn": f"arn:aws:bedrock-agentcore:us-east-1:123456789012:memory/{memoryId}",
                 "status": status,
             }
         }
@@ -52,7 +52,7 @@ class FakeControlClient:
             "memory": {
                 "id": mem_id,
                 "name": kwargs["name"],
-                "arn": f"arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/{mem_id}",
+                "arn": f"arn:aws:bedrock-agentcore:us-east-1:123456789012:memory/{mem_id}",
                 "status": "CREATING",
             }
         }
@@ -116,7 +116,7 @@ def test_provisioner_reuses_existing_active_memory() -> None:
         "id": "strands_harness_sdk_pr_reviews-Existing01",
         "name": "strands_harness_sdk_pr_reviews",
         "status": "ACTIVE",
-        "arn": "arn:aws:bedrock-agentcore:us-west-2:123456789012:memory/strands_harness_sdk_pr_reviews-Existing01",
+        "arn": "arn:aws:bedrock-agentcore:us-east-1:123456789012:memory/strands_harness_sdk_pr_reviews-Existing01",
     }
     fake = FakeControlClient(existing=[existing_mem])
     prov = AgentCoreMemoryProvisioner(cfg, control_client=fake)

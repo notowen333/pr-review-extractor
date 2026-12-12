@@ -36,15 +36,18 @@ POLARITY_VALUES: list[str] = [
 def _semantic_extraction_prompt(domain_context: str) -> str:
     return (
         f"Domain context: {domain_context}\n"
-        "You are extracting a compact, high-signal playbook of durable engineering standards, "
-        "architectural invariants, API contracts, error-handling rules, and testing requirements "
-        "from historical PR reviews.\n"
+        "You are extracting a compact, high-signal playbook of HARD technical engineering standards, "
+        "architectural invariants, API contracts, error-handling rules, concurrency/bug-prevention rules, "
+        "and cross-SDK correctness invariants from historical PR reviews.\n"
         "Weighting & authority rules:\n"
         "1. Every review is annotated with TRUST_TIER (core_maintainer > maintainer > trusted_contributor), "
         "AUTHOR_WEIGHT (0.0-1.0), HANDWRITTEN_SCORE (0.0-1.0), and COMBINED_WEIGHT (0.0-1.0).\n"
         "2. Treat high-weight, hand-written feedback from core_maintainer or CODEOWNER reviewers "
         "(COMBINED_WEIGHT >= 0.70) as authoritative repository rules.\n"
-        "3. Ignore ephemeral PR-specific trivia (one-off variable typos, merge conflicts, transient CI noise).\n"
+        "3. In multi-turn debate threads, extract ONLY the final agreed decision or resolved invariant—"
+        "never emit separate contradictory rules for intermediate questions or rejected proposals.\n"
+        "4. Ignore ephemeral PR-specific trivia (one-off variable typos, merge conflicts, transient CI noise) "
+        "and leave soft style/process tastes or anti-nitpick waivers to the preference strategy.\n"
         "Output format (strict & compact so the full playbook fits cleanly in a review prompt):\n"
         "- Emit 1 concise record per distinct rule using: "
         "'[RULE] <clear imperative rule>. When: <trigger/scope>. Why: <concise rationale>.'\n"
@@ -69,18 +72,20 @@ def _semantic_consolidation_prompt() -> str:
 def _preference_extraction_prompt(domain_context: str) -> str:
     return (
         f"Domain context: {domain_context}\n"
-        "Extract TWO kinds of recurring maintainer review signals from USER (trusted reviewer) messages:\n"
-        "A) Positive preferences ('[PREFER]'): concrete idioms, API ergonomics, naming/typing tastes, "
-        "testing rigor, and PR scoping expectations that top maintainers consistently ask for.\n"
+        "Extract TWO kinds of recurring maintainer review signals from USER (trusted reviewer) messages, "
+        "WITHOUT duplicating hard bug/concurrency invariants already covered by technical standards:\n"
+        "A) Style, process & ergonomics preferences ('[PREFER]'): idiomatic naming/typing tastes, "
+        "PR scoping/title/description conventions, documentation habits, and testing style expectations.\n"
         "B) Anti-nitpick / intentional-exception rules ('[DO_NOT_NITPICK]'): things maintainers explicitly "
         "waive, accept as intentional tradeoffs, deem out-of-scope, or ask reviewers NOT to over-abstract "
         "or nitpick (critical for suppressing false-positive AI review comments).\n"
         "Weighting & format rules:\n"
         "1. Prioritize hand-written prose (high HANDWRITTEN_SCORE) from core_maintainer / maintainer reviewers.\n"
-        "2. Keep each record compact (<= 40 words): "
+        "2. In multi-turn debates, capture only the final resolved maintainer stance—not opening questions.\n"
+        "3. Keep each record compact (<= 40 words): "
         "'[PREFER] <preference>. Context: <when>. Why: <reason>.' OR "
         "'[DO_NOT_NITPICK] <what to leave alone>. Context: <when>. Why: <intentional tradeoff>.'\n"
-        "3. Never extract generic truisms ('write clean code')."
+        "4. Never extract generic truisms ('write clean code')."
     )
 
 

@@ -93,7 +93,7 @@ class DeciderConfig(BaseModel):
 
     enabled: bool = False
     mode: Literal["decider", "hybrid"] = "hybrid"
-    region: str = "us-west-2"
+    region: str = "us-east-1"
     endpoint_name: str | None = None
     ephemeral: bool = True
     jumpstart_model_id: str = "huggingface-decider-strands-decider-e4b-gemma4-v2-2611"
@@ -117,7 +117,7 @@ class AgentCoreMemoryConfig(BaseModel):
         "Historical pull request review knowledge extracted from trusted maintainers, "
         "weighted by contributor authority and hand-written review substance."
     )
-    region: str = "us-west-2"
+    region: str = "us-east-1"
     strategy_mode: Literal["custom", "builtin"] = "custom"
     memory_execution_role_arn: str | None = None
     encryption_key_arn: str | None = None

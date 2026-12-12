@@ -634,8 +634,17 @@ def score_repository_reviews(
     # Optional Stage-2 batch classification with Strands Decider v2
     decider_results: dict[str, DeciderAssessment] = {}
     if decider_client is not None and candidates:
-        states = {
-            cand.unit_id: format_decider_state(
+        states: dict[str, str] = {}
+        for cand in candidates:
+            # Feed the full curated thread so Decider sees multi-maintainer resolutions, not just turn 1
+            if len(cand.turns) > 1:
+                thread_body = "\n\n".join(
+                    f"@{t.author} ({'PR author' if t.is_pr_author else t.trust_tier}): {t.body}"
+                    for t in cand.turns
+                )
+            else:
+                thread_body = cand.primary_body
+            states[cand.unit_id] = format_decider_state(
                 repo=scraped.repo,
                 pr_number=cand.pr_number,
                 pr_title=cand.pr_title,
@@ -645,10 +654,8 @@ def score_repository_reviews(
                 kind=cand.kind,
                 file_path=cand.file_path,
                 diff_hunk=cand.diff_hunk,
-                body=cand.primary_body,
+                body=thread_body,
             )
-            for cand in candidates
-        }
         decider_results = decider_client.evaluate_batch(states)
 
     scored_units: list[ScoredReviewUnit] = []

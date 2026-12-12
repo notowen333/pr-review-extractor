@@ -68,7 +68,7 @@ uv run pr-review-extractor score -c configs/harness-sdk.yaml \
 uv run pr-review-extractor score -c configs/harness-sdk.yaml --decider-endpoint <ENDPOINT_NAME>
 
 # Manual safety cleanup if a process was SIGKILLed
-uv run pr-review-extractor decider-cleanup --endpoint <ENDPOINT_NAME> --region us-west-2
+uv run pr-review-extractor decider-cleanup --endpoint <ENDPOINT_NAME> --region us-east-1
 ```
 
 ### Reading Back from AgentCore Memory

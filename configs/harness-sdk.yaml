@@ -18,6 +18,7 @@ trust:
 decider:
   # Enable via --ephemeral-decider or --decider-endpoint <name>
   enabled: false
+  region: us-east-1
   ephemeral: true
   jumpstart_model_id: huggingface-decider-strands-decider-e4b-gemma4-v2-2611
   instance_type: ml.g6.xlarge
@@ -25,7 +26,7 @@ decider:
 
 memory:
   memory_name: strands_harness_sdk_pr_reviews
-  region: us-west-2
+  region: us-east-1
   strategy_mode: custom
   memory_execution_role_arn: null
   domain_context: >
