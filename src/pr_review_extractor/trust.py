@@ -94,8 +94,11 @@ def _log_normalize(value: int, max_value: int) -> float:
     return min(1.0, math.log1p(value) / math.log1p(max_value))
 
 
-CORE_MAINTAINER_THRESHOLD = 0.78
-MAINTAINER_THRESHOLD = 0.60
+# Auto-discovered non-senior contributors scale into [0.0, 0.72] so explicit
+# senior_engineer overrides (1.00) carry ~1.4x-2.5x stronger weight than other tiers.
+MAX_AUTO_AUTHOR_WEIGHT = 0.72
+CORE_MAINTAINER_THRESHOLD = 0.58
+MAINTAINER_THRESHOLD = 0.45
 
 SIGNAL_WEIGHTS = {
     "association": 0.35,
@@ -268,14 +271,14 @@ def score_contributors(
         commit_sig = _log_normalize(st.commit_count, max_commits)
         review_sig = _log_normalize(st.reviews_given + st.changes_requested_given, max_reviews)
 
-        auto_score = (
+        raw_auto = (
             active_weights["association"] * assoc_sig
             + active_weights["merge_authority"] * merge_sig
             + active_weights["codeowners"] * codeowners_sig
             + active_weights["commit_activity"] * commit_sig
             + active_weights["review_activity"] * review_sig
         )
-        auto_score = round(min(1.0, max(0.0, auto_score)), 4)
+        auto_score = round(min(MAX_AUTO_AUTHOR_WEIGHT, max(0.0, raw_auto * MAX_AUTO_AUTHOR_WEIGHT)), 4)
 
         breakdown = {
             "association": round(assoc_sig, 4),
@@ -303,10 +306,12 @@ def score_contributors(
             trusted = explicit_allow or (author_weight >= config.min_author_trust)
 
         if explicit_allow and override is not None and override.weight is None:
-            if override.tier == "core_maintainer":
-                author_weight = max(author_weight, 0.90)
+            if override.tier == "senior_engineer":
+                author_weight = 1.0
+            elif override.tier == "core_maintainer":
+                author_weight = max(author_weight, 0.65)
             elif override.tier == "maintainer":
-                author_weight = max(author_weight, 0.72)
+                author_weight = max(author_weight, 0.50)
             else:
                 author_weight = max(author_weight, config.min_author_trust)
 

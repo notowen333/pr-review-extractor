@@ -18,7 +18,13 @@ AuthorAssociation = Literal[
     "NONE",
 ]
 
-TrustTier = Literal["core_maintainer", "maintainer", "trusted_contributor", "untrusted"]
+TrustTier = Literal[
+    "senior_engineer",
+    "core_maintainer",
+    "maintainer",
+    "trusted_contributor",
+    "untrusted",
+]
 
 ReviewUnitKind = Literal["review_thread", "review_body", "issue_comment"]
 

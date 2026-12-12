@@ -17,6 +17,7 @@ REVIEW_AREA_VALUES: list[str] = [
 ]
 
 TRUST_TIER_VALUES: list[str] = [
+    "senior_engineer",
     "core_maintainer",
     "maintainer",
     "trusted_contributor",
@@ -37,9 +38,9 @@ def _semantic_extraction_prompt(domain_context: str) -> str:
         "architectural invariants, API contracts, error-handling rules, concurrency/bug-prevention rules, "
         "and cross-SDK correctness invariants from historical PR reviews.\n"
         "Weighting & authority rules:\n"
-        "1. Every review is annotated with TRUST_TIER (core_maintainer > maintainer > trusted_contributor), "
+        "1. Every review is annotated with TRUST_TIER (senior_engineer > core_maintainer > maintainer > trusted_contributor), "
         "AUTHOR_WEIGHT (0.0-1.0), HANDWRITTEN_SCORE (0.0-1.0), and COMBINED_WEIGHT (0.0-1.0).\n"
-        "2. Treat high-weight, hand-written feedback from core_maintainer or CODEOWNER reviewers "
+        "2. Treat high-weight, hand-written feedback from senior_engineer, core_maintainer, or CODEOWNER reviewers "
         "(COMBINED_WEIGHT >= 0.70) as authoritative repository rules.\n"
         "3. In multi-turn debate threads, extract ONLY the final agreed decision or resolved invariant—"
         "never emit separate contradictory rules for intermediate questions or rejected proposals.\n"
@@ -61,7 +62,7 @@ def _semantic_consolidation_prompt() -> str:
         "preserving important exceptions.\n"
         "2. Prune narrow, low-weight one-offs that do not generalize across PRs.\n"
         "3. On conflict, prefer guidance backed by higher TRUST_TIER / AUTHOR_WEIGHT "
-        "(core_maintainer > maintainer > trusted_contributor) and higher HANDWRITTEN_SCORE; "
+        "(senior_engineer > core_maintainer > maintainer > trusted_contributor) and higher HANDWRITTEN_SCORE; "
         "break equal-authority ties in favor of the more recent review."
     )
 
@@ -77,7 +78,7 @@ def _preference_extraction_prompt(domain_context: str) -> str:
         "waive, accept as intentional tradeoffs, deem out-of-scope, or ask reviewers NOT to over-abstract "
         "or nitpick (critical for suppressing false-positive AI review comments).\n"
         "Weighting & format rules:\n"
-        "1. Prioritize hand-written prose (high HANDWRITTEN_SCORE) from core_maintainer / maintainer reviewers.\n"
+        "1. Prioritize hand-written prose (high HANDWRITTEN_SCORE) from senior_engineer / core_maintainer / maintainer reviewers.\n"
         "2. In multi-turn debates, capture only the final resolved maintainer stance—not opening questions.\n"
         "3. Keep each record compact (<= 40 words): "
         "'[PREFER] <preference>. Context: <when>. Why: <reason>.' OR "

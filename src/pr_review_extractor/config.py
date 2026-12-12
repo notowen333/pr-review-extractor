@@ -17,14 +17,14 @@ class UserTrustOverride(BaseModel):
 
     trusted: bool | None = None
     weight: float | None = Field(default=None, ge=0.0, le=1.0)
-    tier: Literal["core_maintainer", "maintainer", "trusted_contributor"] | None = None
+    tier: Literal["senior_engineer", "core_maintainer", "maintainer", "trusted_contributor"] | None = None
     note: str = ""
 
 
 class TrustConfig(BaseModel):
     """Controls how trusted contributors and author weights are determined."""
 
-    min_author_trust: float = Field(default=0.45, ge=0.0, le=1.0)
+    min_author_trust: float = Field(default=0.32, ge=0.0, le=1.0)
     require_allowlist: bool = False
     users: dict[str, UserTrustOverride] = Field(default_factory=dict)
     exclude_users: list[str] = Field(default_factory=list)

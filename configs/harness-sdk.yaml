@@ -6,28 +6,28 @@ scrape:
   since: null
 
 trust:
-  # Senior engineers pinned at maximum core_maintainer authority; other maintainers auto-discovered
+  # Senior engineers pinned at dedicated top tier (weight 1.0); non-senior contributors scale into 0.35-0.72
   users:
     zastrowm:
-      tier: core_maintainer
+      tier: senior_engineer
       weight: 1.0
-      note: "Mackenzie Zastrow — senior engineer"
+      note: "Mackenzie Zastrow"
     unshure:
-      tier: core_maintainer
+      tier: senior_engineer
       weight: 1.0
-      note: "Nick Clegg — senior engineer"
+      note: "Nick Clegg"
     pgrayy:
-      tier: core_maintainer
+      tier: senior_engineer
       weight: 1.0
-      note: "Patrick Gray — senior engineer"
+      note: "Patrick Gray"
     arronbailiss:
-      tier: core_maintainer
+      tier: senior_engineer
       weight: 1.0
-      note: "Arron Bailiss — senior engineer"
+      note: "Arron Bailiss"
     mkmeral:
-      tier: core_maintainer
+      tier: senior_engineer
       weight: 1.0
-      note: "Murat Kaan Meral — senior engineer"
+      note: "Murat Kaan Meral"
   exclude_users:
     - strandly-the-agent
     - strands-agent
