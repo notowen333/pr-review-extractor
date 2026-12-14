@@ -10,7 +10,13 @@ from typing import Any
 import boto3
 
 from pr_review_extractor.config import AgentCoreMemoryConfig
-from pr_review_extractor.memory_config import build_create_memory_payload
+from pr_review_extractor.memory_config import (
+    build_create_memory_payload,
+    build_indexed_keys,
+    build_memory_strategies,
+)
+
+MAX_INDEXED_KEYS = 10
 
 logger = logging.getLogger(__name__)
 
@@ -111,3 +117,121 @@ class AgentCoreMemoryProvisioner:
         if wait and mem.get("status") != "ACTIVE":
             return self.wait_until_active(mem_id)
         return mem
+
+    def build_attach_payload(self, memory_id: str) -> dict[str, Any]:
+        """Build an UpdateMemory request that adds our strategies and indexed keys to an existing memory.
+
+        Strategies whose name already exists on the memory are left untouched, so re-running is a
+        no-op. Raises if one of our namespaces would collide with an existing strategy's namespace,
+        if a shared indexed key has a different type, or if the 10-key limit would be exceeded.
+        """
+        mem = self._client.get_memory(memoryId=memory_id).get("memory") or {}
+        if not mem:
+            raise RuntimeError(f"AgentCore Memory {memory_id!r} not found.")
+        existing = mem.get("strategies") or []
+        existing_names = {s.get("name") for s in existing}
+        existing_ns = {ns for s in existing for ns in (s.get("namespaces") or s.get("namespaceTemplates") or [])}
+
+        to_add: list[dict[str, Any]] = []
+        for wrapper in build_memory_strategies(self.config):
+            strat = next(iter(wrapper.values()))
+            if strat["name"] in existing_names:
+                logger.info("Strategy %s already on %s; skipping", strat["name"], memory_id)
+                continue
+            clash = existing_ns.intersection(strat.get("namespaceTemplates") or [])
+            if clash:
+                raise ValueError(
+                    f"Strategy {strat['name']!r} namespace {sorted(clash)} is already used by another "
+                    f"strategy on {memory_id!r}; set memory.namespace_prefix to something unique."
+                )
+            to_add.append(wrapper)
+
+        payload: dict[str, Any] = {"memoryId": memory_id}
+        if to_add:
+            payload["memoryStrategies"] = {"addMemoryStrategies": to_add}
+
+        if self.config.enable_metadata_schema:
+            have = {k["key"]: k["type"] for k in mem.get("indexedKeys") or []}
+            new_keys = []
+            for k in build_indexed_keys():
+                if k["key"] in have:
+                    if have[k["key"]] != k["type"]:
+                        raise ValueError(
+                            f"Indexed key {k['key']!r} exists on {memory_id!r} as {have[k['key']]}, "
+                            f"but this pipeline needs {k['type']}."
+                        )
+                    continue
+                new_keys.append(k)
+            if len(have) + len(new_keys) > MAX_INDEXED_KEYS:
+                raise ValueError(
+                    f"{memory_id!r} has {len(have)} indexed keys; adding {len(new_keys)} more exceeds "
+                    f"the limit of {MAX_INDEXED_KEYS}. Set memory.enable_metadata_schema=false to skip."
+                )
+            if new_keys:
+                payload["addIndexedKeys"] = new_keys
+
+        needs_role = any("customMemoryStrategy" in w for w in to_add)
+        if needs_role:
+            current_role = mem.get("memoryExecutionRoleArn")
+            wanted = self.config.memory_execution_role_arn
+            if not current_role and not wanted:
+                raise ValueError(
+                    "Custom strategies need memory.memory_execution_role_arn and the target memory has none."
+                )
+            if current_role and wanted and current_role != wanted:
+                raise ValueError(
+                    f"{memory_id!r} already uses execution role {current_role}; set "
+                    "memory.memory_execution_role_arn to that role (one role per memory)."
+                )
+            if not current_role:
+                payload["memoryExecutionRoleArn"] = wanted
+        return payload
+
+    def attach_to_existing(
+        self,
+        memory_id: str,
+        *,
+        wait: bool = True,
+        client_token: str | None = None,
+        timeout_seconds: int = 600,
+        poll_interval_seconds: float = 10.0,
+    ) -> dict[str, Any]:
+        """Add this pipeline's strategies (and indexed keys) to an existing memory via UpdateMemory."""
+        payload = self.build_attach_payload(memory_id)
+        if len(payload) == 1:
+            logger.info("Memory %s already has every strategy and key; nothing to add", memory_id)
+            return self._client.get_memory(memoryId=memory_id).get("memory") or {}
+        payload["clientToken"] = client_token or str(uuid.uuid4())
+        self._client.update_memory(**payload)
+        if not wait:
+            return self._client.get_memory(memoryId=memory_id).get("memory") or {}
+        return self.wait_until_strategies_active(
+            memory_id, timeout_seconds=timeout_seconds, poll_interval_seconds=poll_interval_seconds
+        )
+
+    def wait_until_strategies_active(
+        self,
+        memory_id: str,
+        *,
+        timeout_seconds: int = 600,
+        poll_interval_seconds: float = 10.0,
+    ) -> dict[str, Any]:
+        """Poll until the memory is ACTIVE and none of its strategies are still CREATING/UPDATING."""
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            mem = self._client.get_memory(memoryId=memory_id).get("memory") or {}
+            pending = [
+                s.get("name")
+                for s in mem.get("strategies") or []
+                if s.get("status") not in (None, "ACTIVE")
+            ]
+            if mem.get("status") == "FAILED" or any(
+                s.get("status") == "FAILED" for s in mem.get("strategies") or []
+            ):
+                raise RuntimeError(f"AgentCore Memory {memory_id!r} update FAILED: {mem.get('failureReason')}")
+            if mem.get("status") == "ACTIVE" and not pending:
+                return mem
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting on {memory_id!r}; pending strategies: {pending}")
+            logger.info("Memory %s status=%s pending=%s", memory_id, mem.get("status"), pending)
+            time.sleep(poll_interval_seconds)

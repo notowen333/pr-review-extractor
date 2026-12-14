@@ -230,11 +230,26 @@ def setup_memory_cmd(
     wait: Annotated[bool, typer.Option("--wait/--no-wait", help="Wait for memory resource to become ACTIVE.")] = True,
     reuse_existing: Annotated[bool, typer.Option("--reuse-existing/--force-create", help="Reuse memory with matching name if present.")] = True,
     name: Annotated[str | None, typer.Option("--name", help="Override memory.memory_name (e.g. a fresh rebuild or backtest memory).")] = None,
+    attach_to: Annotated[str | None, typer.Option("--attach-to", help="Add our strategies to this existing memory ID instead of creating a memory.")] = None,
 ) -> None:
     """Provision (or preview) the domain-configured Bedrock AgentCore Memory resource."""
     cfg = _load_cfg(config, region=region, role_arn=role_arn)
     if name:
         cfg = cfg.model_copy(update={"memory": cfg.memory.model_copy(update={"memory_name": name})})
+    if attach_to:
+        provisioner = AgentCoreMemoryProvisioner(cfg.memory)
+        if dry_run:
+            console.print("[bold yellow]DRY RUN: UpdateMemory payload[/bold yellow]")
+            console.print_json(json.dumps(provisioner.build_attach_payload(attach_to), indent=2))
+            return
+        mem = provisioner.attach_to_existing(attach_to, wait=wait)
+        names = ", ".join(s.get("name", "?") for s in mem.get("strategies") or [])
+        console.print(
+            f"[bold green]Strategies attached:[/bold green] id={mem.get('id')} "
+            f"status={mem.get('status')} strategies=[{names}]"
+        )
+        console.print(f"Ingest with: --memory-id {attach_to}")
+        return
     if dry_run:
         # Allow dry-run preview even if role_arn is still a placeholder
         preview_cfg = cfg.memory

@@ -259,3 +259,82 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     assert {"left": {"metadataKey": "module"}, "operator": "NOT_EXISTS"} in fake_data.list_calls[0]["metadataFilters"]
     l_report = validator.validate(fake_data.list_calls[0], list_shape)
     assert not l_report.has_errors(), l_report.generate_report()
+
+
+class FakeAttachClient:
+    def __init__(self, memory: dict[str, Any]) -> None:
+        self.memory = memory
+        self.updates: list[dict[str, Any]] = []
+
+    def get_memory(self, memoryId: str) -> dict[str, Any]:
+        return {"memory": self.memory}
+
+    def update_memory(self, **kwargs: Any) -> dict[str, Any]:
+        self.updates.append(kwargs)
+        for wrapper in kwargs.get("memoryStrategies", {}).get("addMemoryStrategies", []):
+            strat = next(iter(wrapper.values()))
+            self.memory["strategies"].append(
+                {"name": strat["name"], "namespaces": strat["namespaceTemplates"], "status": "ACTIVE"}
+            )
+        self.memory["indexedKeys"] += kwargs.get("addIndexedKeys", [])
+        return {"memory": self.memory}
+
+
+def _factory_like_memory() -> dict[str, Any]:
+    return {
+        "id": "factory_memory-AbCdEf1234",
+        "status": "ACTIVE",
+        "strategies": [
+            {"name": "facts", "namespaces": ["/facts/{actorId}/"], "status": "ACTIVE"},
+            {"name": "preferences", "namespaces": ["/preferences/{actorId}/"], "status": "ACTIVE"},
+        ],
+        "indexedKeys": [],
+    }
+
+
+def test_attach_adds_strategies_and_keys_to_existing_memory() -> None:
+    cfg = AgentCoreMemoryConfig(memory_name="unused", strategy_mode="builtin")
+    fake = FakeAttachClient(_factory_like_memory())
+    prov = AgentCoreMemoryProvisioner(cfg, control_client=fake)
+
+    payload = prov.build_attach_payload("factory_memory-AbCdEf1234")
+    model = botocore.session.get_session().get_service_model("bedrock-agentcore-control")
+    report = ParamValidator().validate(
+        {**payload, "clientToken": "x" * 33}, model.operation_model("UpdateMemory").input_shape
+    )
+    assert not report.has_errors(), report.generate_report()
+
+    mem = prov.attach_to_existing("factory_memory-AbCdEf1234")
+    names = {s["name"] for s in mem["strategies"]}
+    assert {"facts", "preferences", "pr_review_standards", "maintainer_preferences"} <= names
+    assert {k["key"] for k in mem["indexedKeys"]} >= {"module", "review_tag"}
+
+    # Re-running is a no-op: nothing left to add, no second UpdateMemory call.
+    prov.attach_to_existing("factory_memory-AbCdEf1234")
+    assert len(fake.updates) == 1
+
+
+def test_attach_refuses_namespace_collision_and_role_mismatch() -> None:
+    mem = _factory_like_memory()
+    mem["strategies"].append(
+        {"name": "other", "namespaces": ["/review-knowledge/{actorId}/standards/"], "status": "ACTIVE"}
+    )
+    prov = AgentCoreMemoryProvisioner(
+        AgentCoreMemoryConfig(memory_name="unused", strategy_mode="builtin"),
+        control_client=FakeAttachClient(mem),
+    )
+    with pytest.raises(ValueError, match="namespace"):
+        prov.build_attach_payload(mem["id"])
+
+    mem = _factory_like_memory()
+    mem["memoryExecutionRoleArn"] = "arn:aws:iam::123456789012:role/Theirs"
+    prov = AgentCoreMemoryProvisioner(
+        AgentCoreMemoryConfig(
+            memory_name="unused",
+            strategy_mode="custom",
+            memory_execution_role_arn="arn:aws:iam::123456789012:role/Ours",
+        ),
+        control_client=FakeAttachClient(mem),
+    )
+    with pytest.raises(ValueError, match="execution role"):
+        prov.build_attach_payload(mem["id"])
