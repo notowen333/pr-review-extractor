@@ -61,6 +61,9 @@ def _semantic_extraction_prompt(domain_context: str, repo_languages: list[str]) 
         "6. Ignore ephemeral PR-specific trivia, git/branch housekeeping (rebasing or merging main, "
         "updating PR description test counts), and leave soft style/process tastes or review waivers "
         "to the preference strategy.\n"
+        "7. Turns marked AUTOMATED_REVIEWER_COMMENT (CONTEXT_ONLY=true) are an AI reviewer's comment shown "
+        "only so you understand what the trusted human is replying to. NEVER extract a rule from that turn "
+        "alone; extract only what the trusted human's pushback establishes.\n"
         "Output format (strict & compact so the top rules fit cleanly in a review prompt):\n"
         "- Emit 1 concise record per distinct rule using: "
         "'[RULE] <clear imperative rule>. When: <trigger/scope>. Why: <concise rationale>.'\n"
@@ -110,7 +113,10 @@ def _preference_extraction_prompt(domain_context: str, repo_languages: list[str]
         "'[PREFER] <preference>. Context: <when>. Why: <reason>.' OR "
         "'[WAIVER] <what reviewers should NOT flag>. Context: <when>. Why: <intentional tradeoff>.'\n"
         "5. Never extract generic truisms ('write clean code') or git/branch housekeeping "
-        "(rebasing onto main, updating PR description test counts)."
+        "(rebasing onto main, updating PR description test counts).\n"
+        "6. Turns marked AUTOMATED_REVIEWER_COMMENT (CONTEXT_ONLY=true) are an AI reviewer's comment shown "
+        "only for context. When a trusted human rejects that comment as intentional or acceptable, record "
+        "a '[WAIVER]' in the human's terms; never extract a preference from the automated turn itself."
     )
 
 
@@ -156,14 +162,14 @@ def _episodic_reflection_prompt() -> str:
 
 def build_indexed_keys() -> list[dict[str, str]]:
     """Return typed metadata keys indexed on the AgentCore Memory resource for filtered retrieval."""
+    # Max 10 indexed keys per memory and they can never be removed; keep spare slots.
+    # `repo` is omitted (the namespace already isolates by repo) and weight floats are not stored
+    # on records at all (they gate admission at ingestion and are never filtered on).
     return [
-        {"key": "repo", "type": "STRING"},
         {"key": "review_tag", "type": "STRING"},
+        {"key": "module", "type": "STRING"},
         {"key": "trust_tier", "type": "STRING"},
         {"key": "enforcement", "type": "STRING"},
-        {"key": "author_weight", "type": "NUMBER"},
-        {"key": "handwritten_weight", "type": "NUMBER"},
-        {"key": "combined_weight", "type": "NUMBER"},
         {"key": "review_area", "type": "STRINGLIST"},
         {"key": "sdk_language", "type": "STRINGLIST"},
     ]
@@ -175,13 +181,15 @@ def build_memory_record_schema(repo_languages: list[str] | None = None) -> dict[
     langs_str = ", ".join(allowed_langs)
     return {
         "metadataSchema": [
+            # STRICTLY_CONSISTENT (max 3/strategy): copied exactly from event metadata, and records
+            # with different values never merge during consolidation.
             {
-                "key": "repo",
+                "key": "review_tag",
                 "type": "STRING",
                 "extractionType": "STRICTLY_CONSISTENT",
             },
             {
-                "key": "review_tag",
+                "key": "module",
                 "type": "STRING",
                 "extractionType": "STRICTLY_CONSISTENT",
             },
@@ -225,56 +233,6 @@ def build_memory_record_schema(repo_languages: list[str] | None = None) -> dict[
                 },
             },
             {
-                "key": "author_weight",
-                "type": "NUMBER",
-                "extractionType": "LLM_INFERRED",
-                "extractionConfig": {
-                    "llmExtractionConfig": {
-                        "definition": "Author trust authority score in [0.0, 1.0] from the backing review.",
-                        "llmExtractionInstruction": (
-                            "Extract the numeric AUTHOR_WEIGHT (0.0 to 1.0) of the highest-authority reviewer "
-                            "supporting this extracted memory."
-                        ),
-                        "validation": {
-                            "numberValidation": {"minValue": 0.0, "maxValue": 1.0}
-                        },
-                    }
-                },
-            },
-            {
-                "key": "handwritten_weight",
-                "type": "NUMBER",
-                "extractionType": "LLM_INFERRED",
-                "extractionConfig": {
-                    "llmExtractionConfig": {
-                        "definition": "Hand-written feedback quality score in [0.0, 1.0] from the backing review.",
-                        "llmExtractionInstruction": (
-                            "Extract the numeric HANDWRITTEN_SCORE (0.0 to 1.0) from the backing review annotations."
-                        ),
-                        "validation": {
-                            "numberValidation": {"minValue": 0.0, "maxValue": 1.0}
-                        },
-                    }
-                },
-            },
-            {
-                "key": "combined_weight",
-                "type": "NUMBER",
-                "extractionType": "LLM_INFERRED",
-                "extractionConfig": {
-                    "llmExtractionConfig": {
-                        "definition": "Overall combined weight (author x handwritten x review context) in [0.0, 1.0].",
-                        "llmExtractionInstruction": (
-                            "Extract the numeric COMBINED_WEIGHT (0.0 to 1.0) from the backing review annotations; "
-                            "when consolidating multiple reviews, take the maximum supporting COMBINED_WEIGHT."
-                        ),
-                        "validation": {
-                            "numberValidation": {"minValue": 0.0, "maxValue": 1.0}
-                        },
-                    }
-                },
-            },
-            {
                 "key": "review_area",
                 "type": "STRINGLIST",
                 "extractionType": "LLM_INFERRED",
@@ -312,6 +270,24 @@ def build_memory_record_schema(repo_languages: list[str] | None = None) -> dict[
                                 "maxItems": min(len(allowed_langs), 5),
                             }
                         },
+                    }
+                },
+            },
+            {
+                # Approximate provenance (LLM-inferred, NOT indexed): AWS warns LLM extraction is not
+                # exact, and consolidation re-extracts metadata from merged content. Max 5 items.
+                "key": "source_prs",
+                "type": "STRINGLIST",
+                "extractionType": "LLM_INFERRED",
+                "extractionConfig": {
+                    "llmExtractionConfig": {
+                        "definition": "Pull request numbers whose review feedback supports this memory record.",
+                        "llmExtractionInstruction": (
+                            "List the PR numbers (digits only, e.g. '6995') from the PR=#N fields of the "
+                            "REVIEW_METADATA headers that support this record, highest-authority first; "
+                            "when consolidating, keep the union up to 5."
+                        ),
+                        "validation": {"stringListValidation": {"maxItems": 5}},
                     }
                 },
             },

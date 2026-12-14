@@ -18,6 +18,8 @@ memory:
   memory_execution_role_arn: null
   repo_languages:
     - python
+  # Layout prefixes stripped before deriving the deterministic `module` key (first directory left)
+  module_path_roots: []
   priority_labels: {}
   # Example:
   #   api-bar-raiser: ["api/needs-review", "api/review-complete", "breaking change"]

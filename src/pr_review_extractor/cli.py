@@ -17,7 +17,12 @@ from pr_review_extractor.decider import (
     delete_sagemaker_endpoint_resources,
     managed_decider_endpoint,
 )
-from pr_review_extractor.ingestor import AgentCoreReviewIngestor, prepare_memory_events
+from pr_review_extractor.ingestor import (
+    AgentCoreReviewIngestor,
+    dedup_memory_records,
+    module_for_path,
+    prepare_memory_events,
+)
 from pr_review_extractor.memory_config import (
     build_create_memory_payload,
     build_execution_role_policies,
@@ -372,19 +377,23 @@ def playbook_cmd(
     config: Annotated[Path, typer.Option("--config", "-c", help="Path to YAML config file.")],
     memory_id: Annotated[str, typer.Option("--memory-id", help="AgentCore Memory ID.")],
     strategy: Annotated[str, typer.Option("--strategy", help="all | standards | preferences | reflections")] = "all",
-    min_weight: Annotated[float | None, typer.Option("--min-weight", help="Filter combined_weight >= value.")] = None,
+    module: Annotated[str | None, typer.Option("--module", help="Filter deterministic module (e.g. models).")] = None,
+    path: Annotated[str | None, typer.Option("--path", help="Derive --module from a changed file path.")] = None,
+    general: Annotated[bool, typer.Option("--general", help="Only general rules (records with no module).")] = False,
     trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (senior | high_volume | team).")] = None,
     enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | review_waiver")] = None,
     language: Annotated[str | None, typer.Option("--language", help="Filter sdk_language (e.g. python, typescript, rust).")] = None,
     review_tag: Annotated[str | None, typer.Option("--review-tag", help="Filter deterministic review_tag (e.g. api-bar-raiser).")] = None,
-    max_records: Annotated[int, typer.Option("--max-records", help="Top N playbook records ranked by combined_weight.")] = 30,
+    max_records: Annotated[int, typer.Option("--max-records", help="Top N records ranked by trust tier, then recency.")] = 30,
 ) -> None:
-    """Export top-ranked consolidated playbook records via list_memory_records (Call 1)."""
+    """List records via list_memory_records (e.g. --general to draft REVIEW_GUIDELINES.md)."""
     cfg = _load_cfg(config)
+    module = _resolve_module(cfg, module, path)
     ingestor = AgentCoreReviewIngestor(cfg, memory_id=memory_id)
     records = ingestor.list_review_playbook(
         strategy=strategy,
-        min_combined_weight=min_weight,
+        module=module,
+        general_only=general,
         trust_tier=trust_tier,
         enforcement=enforcement,
         sdk_language=language,
@@ -400,7 +409,9 @@ def query_cmd(
     config: Annotated[Path, typer.Option("--config", "-c", help="Path to YAML config file.")],
     memory_id: Annotated[str, typer.Option("--memory-id", help="AgentCore Memory ID.")],
     strategy: Annotated[str, typer.Option("--strategy", help="standards | preferences | reflections | all")] = "standards",
-    min_weight: Annotated[float | None, typer.Option("--min-weight", help="Filter combined_weight >= value.")] = None,
+    module: Annotated[str | None, typer.Option("--module", help="Filter deterministic module (e.g. models).")] = None,
+    path: Annotated[str | None, typer.Option("--path", help="Derive --module from a changed file path.")] = None,
+    general: Annotated[bool, typer.Option("--general", help="Only general rules (records with no module).")] = False,
     trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (senior | high_volume | team).")] = None,
     enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | review_waiver")] = None,
     area: Annotated[str | None, typer.Option("--area", help="Filter review_area (correctness, design-api, security-reliability, performance, testing, maintainability).")] = None,
@@ -409,13 +420,15 @@ def query_cmd(
     top_k: Annotated[int, typer.Option("--top-k", help="Maximum records to retrieve.")] = 10,
     min_score: Annotated[float | None, typer.Option("--min-score", help="Drop semantic hits below this similarity score (e.g. 0.45).")] = None,
 ) -> None:
-    """Query extracted PR review knowledge from AgentCore Memory with weight/authority/language filters."""
+    """Query PR review knowledge with authority/language/module filters (plain native retrieval)."""
     cfg = _load_cfg(config)
+    module = _resolve_module(cfg, module, path)
     ingestor = AgentCoreReviewIngestor(cfg, memory_id=memory_id)
     records = ingestor.query_review_knowledge(
         query,
         strategy=strategy,
-        min_combined_weight=min_weight,
+        module=module,
+        general_only=general,
         trust_tier=trust_tier,
         enforcement=enforcement,
         review_area=area,
@@ -425,6 +438,36 @@ def query_cmd(
         min_score=min_score,
     )
     console.print_json(json.dumps(records, indent=2, default=str))
+
+
+def _resolve_module(cfg: ExtractorConfig, module: str | None, path: str | None) -> str | None:
+    if path is None:
+        return module
+    derived = module_for_path(path, cfg.memory.module_path_roots)
+    if derived is None:
+        raise typer.BadParameter(f"{path!r} maps to no module (general rule); use --general instead.")
+    return derived
+
+
+@app.command("dedup")
+def dedup_cmd(
+    config: Annotated[Path, typer.Option("--config", "-c", help="Path to YAML config file.")],
+    memory_id: Annotated[str, typer.Option("--memory-id", help="AgentCore Memory ID.")],
+    threshold: Annotated[float, typer.Option("--threshold", help="Token Jaccard similarity for near-duplicates.")] = 0.90,
+    apply: Annotated[bool, typer.Option("--apply", help="Delete duplicates (default is a dry-run report).")] = False,
+) -> None:
+    """Post-ingest sweep: delete exact/near-duplicate records (contradictions are left alone)."""
+    cfg = _load_cfg(config)
+    ingestor = AgentCoreReviewIngestor(cfg, memory_id=memory_id)
+    report = dedup_memory_records(ingestor, threshold=threshold, apply=apply)
+    log_path = Path(cfg.scrape.cache_dir) / f"{cfg.repo.replace('/', '__')}.dedup.json"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    for strategy, clusters in report.items():
+        n_del = sum(len(c["delete"]) for c in clusters)
+        verb = "Deleted" if apply else "Would delete"
+        console.print(f"[bold]{strategy}:[/bold] {len(clusters)} duplicate cluster(s); {verb} {n_del} record(s).")
+    console.print(f"Log: {log_path}")
 
 
 @app.command("run")

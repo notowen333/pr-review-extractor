@@ -202,6 +202,7 @@ class ThreadTurn(BaseModel):
     author_weight: float
     body: str
     created_at: datetime
+    is_automated_reviewer: bool = False
 
 
 class ScoredReviewUnit(BaseModel):
@@ -227,6 +228,8 @@ class ScoredReviewUnit(BaseModel):
     diff_hunk: str = ""
     codeowner_match: bool = False
     is_resolved: bool = False
+    acted_on: bool = False
+    replies_to_bot: bool = False
     created_at: datetime
     primary_body: str
     turns: list[ThreadTurn] = Field(default_factory=list)

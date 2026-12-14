@@ -36,7 +36,16 @@ def test_custom_memory_payload_matches_botocore_schema() -> None:
         "maintainer_preferences",
     ]
     indexed = {k["key"]: k["type"] for k in default_payload["indexedKeys"]}
-    assert indexed["combined_weight"] == "NUMBER"
+    # Weight floats and `repo` are intentionally not indexed (see DESIGN_LOG section 9)
+    assert "combined_weight" not in indexed and "repo" not in indexed
+    assert indexed["module"] == "STRING"
+    assert len(indexed) <= 10
+    std_schema = default_payload["memoryStrategies"][0]["customMemoryStrategy"]["memoryRecordSchema"]
+    by_key = {e["key"]: e for e in std_schema["metadataSchema"]}
+    strict = [k for k, e in by_key.items() if e.get("extractionType") == "STRICTLY_CONSISTENT"]
+    assert strict == ["review_tag", "module"]
+    assert not any("weight" in k for k in by_key)
+    assert "source_prs" in by_key and "source_prs" not in indexed
     assert indexed["review_tag"] == "STRING"
     assert indexed["trust_tier"] == "STRING"
     assert indexed["enforcement"] == "STRING"

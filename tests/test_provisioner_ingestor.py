@@ -77,7 +77,7 @@ class FakeDataClient:
                     "content": {"text": "[RULE] Lower weight rule."},
                     "metadata": {
                         "enforcement": {"stringValue": "blocking"},
-                        "combined_weight": {"numberValue": 0.55},
+                        "trust_tier": {"stringValue": "team"},
                     },
                 },
                 {
@@ -85,7 +85,7 @@ class FakeDataClient:
                     "content": {"text": "[RULE] Never swallow asyncio.CancelledError."},
                     "metadata": {
                         "enforcement": {"stringValue": "blocking"},
-                        "combined_weight": {"numberValue": 0.94},
+                        "trust_tier": {"stringValue": "senior"},
                     },
                 },
             ]
@@ -191,11 +191,13 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
         scored_units=[unit],
     )
 
-    cfg = ExtractorConfig(repo="strands-agents/harness-SDK")
+    cfg = ExtractorConfig(repo="strands-agents/harness-SDK", memory={"module_path_roots": ["src/"]})
     events = prepare_memory_events(report, cfg)
     assert len(events) == 1
     assert events[0].actor_id == "repo:strands-agents/harness-SDK"
-    assert events[0].session_id == "pr-42"
+    # file src/harness/hooks.py with root "src/" stripped -> module "harness"
+    assert events[0].session_id == "pr-42-harness"
+    assert events[0].metadata["module"] == {"stringValue": "harness"}
     # First turn is ASSISTANT (PR diff context), second turn is USER (trusted maintainer feedback)
     assert events[0].payload[0]["conversational"]["role"] == "ASSISTANT"
     assert events[0].payload[1]["conversational"]["role"] == "USER"
@@ -229,8 +231,8 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     records = ingestor.query_review_knowledge(
         "async cancellation",
         strategy="standards",
-        min_combined_weight=0.75,
         trust_tier="senior",
+        module="hooks",
         enforcement="blocking",
         review_area="correctness",
         sdk_language="python",
@@ -245,14 +247,15 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     list_shape = data_model.operation_model("ListMemoryRecords").input_shape
     playbook = ingestor.list_review_playbook(
         strategy="all",
-        min_combined_weight=0.70,
+        general_only=True,
         enforcement="review_waiver",
         sdk_language="python",
         review_tag="api-bar-raiser",
     )
     assert len(playbook) == 2
-    # Highest combined_weight must be sorted first client-side
+    # Higher trust tier sorts first client-side (weights are no longer stored on records)
     assert playbook[0]["memoryRecordId"] == "rec-high"
     assert playbook[1]["memoryRecordId"] == "rec-low"
+    assert {"left": {"metadataKey": "module"}, "operator": "NOT_EXISTS"} in fake_data.list_calls[0]["metadataFilters"]
     l_report = validator.validate(fake_data.list_calls[0], list_shape)
     assert not l_report.has_errors(), l_report.generate_report()

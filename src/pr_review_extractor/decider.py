@@ -52,7 +52,11 @@ DECIDER_QUESTIONS: dict[str, dict[str, Any]] = {
             "mechanical suggestions without rationale, linter output, OR AI-ghostwritten reviews posted "
             "under a human account (e.g., disclaimers like 'prepared/written by an AI agent' or "
             "'on behalf of @user', collapsible <details> agent review recommendations, structured "
-            "emoji recommendation/assessment scorecards, or polished LLM PR walkthrough summaries)."
+            "emoji recommendation/assessment scorecards, or polished LLM PR walkthrough summaries). "
+            "Turns labelled '(automated reviewer, context only)' are an AI reviewer's comment shown as "
+            "context: judge ONLY the human replies to it, and do not mark the human reply as ghostwritten "
+            "because the thread contains an automated comment. Only substantive human PUSHBACK against the "
+            "automated comment (explaining why it is wrong or an intentional tradeoff) is valuable."
         ),
     },
     "knowledge_category": {
@@ -65,6 +69,7 @@ DECIDER_QUESTIONS: dict[str, dict[str, Any]] = {
             "ephemeral_noise": (
                 "one-off PR coordination, commit status update, git rebase/merge-main housekeeping, "
                 "PR description test-count updates, AI-ghostwritten review summary/scorecard, "
+                "a human merely acknowledging or confirming an automated reviewer's comment ('fixed', 'good catch'), "
                 "scheduling/logistics, or trivial typo"
             ),
         },
@@ -208,6 +213,11 @@ BEDROCK_DECIDER_SYSTEM_PROMPT = (
     "Keep: durable architectural invariants, cross-SDK parity rules, subtle bug/race-condition pitfalls, "
     "maintainer style/testing conventions, and explicit anti-nitpick waivers ('don't abstract this', "
     "'intentional tradeoff').\n"
+    "Turns labelled '(automated reviewer, context only)' are an AI reviewer's comment shown as context: "
+    "judge ONLY the human replies to it. Keep ONLY substantive pushback that explains why the automated "
+    "comment is wrong or is an intentional tradeoff. Reject (ephemeral_noise) replies that accept, confirm, "
+    "or fix the automated finding ('fixed', 'good catch', 'confirmed, fixed in <sha>'), and never treat the "
+    "human reply as ghostwritten because of the automated turn.\n"
     "Always call the `record_review_decision` tool with calibrated 0.0-1.0 scores."
 )
 

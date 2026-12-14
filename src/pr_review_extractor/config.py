@@ -48,7 +48,24 @@ class TrustConfig(BaseModel):
 class WeightingConfig(BaseModel):
     """Controls review feedback filtering and recency decay."""
 
-    min_weight: float = Field(default=0.30, ge=0.0, le=1.0)
+    min_weight: float = Field(
+        default=0.30,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Safety floor on combined_weight. Under the default tier_min_quality gates this never binds "
+            "(lowest admissible combined_weight is ~0.33), so admission is decided by tier_min_quality."
+        ),
+    )
+    acted_on_boost: float = Field(
+        default=1.10,
+        ge=1.0,
+        le=1.5,
+        description=(
+            "Multiplier on the gated quality score for inline threads on MERGED PRs whose commented lines "
+            "changed afterwards (GitHub isOutdated). All other units are left unchanged (no penalty)."
+        ),
+    )
     tier_min_quality: dict[str, float] = Field(
         default_factory=lambda: {
             "senior": 0.67,
@@ -154,6 +171,14 @@ class AgentCoreMemoryConfig(BaseModel):
         description=(
             "Optional mapping from canonical review_tag (e.g. 'api-bar-raiser') to GitHub PR label names. "
             "Propagated deterministically via STRICTLY_CONSISTENT metadata so callers can filter by review_tag."
+        ),
+    )
+    module_path_roots: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Path prefixes stripped before deriving the deterministic `module` key (first directory "
+            "left after the longest matching root). Lets Python/TS trees and repo reorganizations map "
+            "to the same package name, e.g. 'strands-py/src/strands/' and 'strands-ts/src/' -> 'models'."
         ),
     )
     domain_context: str = (

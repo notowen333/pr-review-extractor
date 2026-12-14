@@ -40,6 +40,23 @@ memory:
     - python
     - typescript
     - rust
+  # Deterministic `module` key: strip these layout roots, then take the first directory.
+  # Python + TS trees and the mid-history src/ -> strands-py/ move map to one package name.
+  module_path_roots:
+    - "strands-py/src/strands/"
+    - "strands-py/tests/strands/"
+    - "strands-py/tests_integ/"
+    - "strands-py/tests/"
+    - "src/strands/"
+    - "tests/strands/"
+    - "tests_integ/"
+    - "tests/"
+    - "strands-ts/src/"
+    - "strands-ts/test/"
+    - "strands-ts/tests/"
+    - "harness-py/src/"
+    - "site/src/content/docs/"
+    - "site/src/"
   priority_labels:
     api-bar-raiser:
       - "api/needs-review"
