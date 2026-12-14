@@ -25,6 +25,11 @@ from pr_review_extractor.models import DeciderAssessment
 logger = logging.getLogger(__name__)
 
 MIN_GENERALIZABLE_PROB = 0.50
+MIN_PUSHBACK_PROB = 0.50
+# Label the scorer puts on automated-reviewer turns; its presence marks a bot-opened thread.
+AUTOMATED_TURN_LABEL = "automated reviewer, context only"
+# Bumping this re-scores bot threads only (it is part of their cache key).
+PUSHBACK_QUESTION_VERSION = "pushback-v1"
 MIN_HANDWRITTEN_PROB = 0.45
 NOISE_REJECT_CONFIDENCE = 0.55
 
@@ -80,6 +85,28 @@ DECIDER_QUESTIONS: dict[str, dict[str, Any]] = {
         "criteria": SUBSTANCE_CRITERIA,
     },
 }
+
+
+PUSHBACK_QUESTION: dict[str, Any] = {
+    "type": "noul",
+    "instructions": (
+        "This thread starts with an AUTOMATED (AI) reviewer comment, followed by human replies. Does the "
+        "trusted human PUSH BACK on the automated comment, explaining why it is wrong, not applicable, "
+        "or an intentional tradeoff the team accepts? Answer NO (low probability) when the human "
+        "accepts, agrees with, confirms, thanks, or fixes the automated finding (e.g. 'good catch', "
+        "'fixed in <sha>', 'confirmed and fixed', 'applied your suggestion', '+1')."
+    ),
+}
+
+
+def is_bot_thread_state(state: str) -> bool:
+    return f"({AUTOMATED_TURN_LABEL})" in state
+
+
+def questions_for_state(state: str) -> dict[str, dict[str, Any]]:
+    if is_bot_thread_state(state):
+        return {**DECIDER_QUESTIONS, "is_pushback": PUSHBACK_QUESTION}
+    return DECIDER_QUESTIONS
 
 
 def format_decider_state(
@@ -174,8 +201,14 @@ def parse_decider_response(
         4,
     )
 
+    pushback_prob = (
+        _extract_noul_prob(answers["is_pushback"]) if isinstance(answers.get("is_pushback"), dict) else None
+    )
+
     rejection_reason: str | None = None
-    if category == "ephemeral_noise" and cat_conf >= NOISE_REJECT_CONFIDENCE:
+    if pushback_prob is not None and pushback_prob < MIN_PUSHBACK_PROB:
+        rejection_reason = "decider_bot_thread_not_pushback"
+    elif category == "ephemeral_noise" and cat_conf >= NOISE_REJECT_CONFIDENCE:
         rejection_reason = "decider_ephemeral_noise"
     elif gen_prob < MIN_GENERALIZABLE_PROB:
         rejection_reason = "decider_not_generalizable"
@@ -198,6 +231,7 @@ def parse_decider_response(
         model=str(raw.get("model") or ""),
         latency_ms=float(latency) if isinstance(latency, (int, float)) else None,
         rejection_reason=rejection_reason,
+        pushback_prob=round(pushback_prob, 4) if pushback_prob is not None else None,
     )
 
 
@@ -455,7 +489,9 @@ class StrandsDeciderClient:
 
     @staticmethod
     def _state_hash(state: str) -> str:
-        return hashlib.sha256(state.encode("utf-8")).hexdigest()[:32]
+        # Bot threads get an extra question, so their key includes its version (others unchanged)
+        raw = f"{state}\n{PUSHBACK_QUESTION_VERSION}" if is_bot_thread_state(state) else state
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
     def evaluate_state(self, state: str) -> DeciderAssessment:
         """Evaluate a single formatted review state against Strands Decider v2."""
@@ -465,7 +501,7 @@ class StrandsDeciderClient:
         if cached is not None:
             return parse_decider_response(cached, self.config)
 
-        payload = {"state": state, "questions": DECIDER_QUESTIONS}
+        payload = {"state": state, "questions": questions_for_state(state)}
         resp = self._runtime.invoke_endpoint(
             EndpointName=self.endpoint_name,
             ContentType="application/json",

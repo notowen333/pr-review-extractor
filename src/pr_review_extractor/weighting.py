@@ -11,7 +11,11 @@ from typing import Any
 
 from pr_review_extractor.codeowners import owners_for_path
 from pr_review_extractor.config import ExtractorConfig, WeightingConfig
-from pr_review_extractor.decider import StrandsDeciderClient, format_decider_state
+from pr_review_extractor.decider import (
+    AUTOMATED_TURN_LABEL,
+    StrandsDeciderClient,
+    format_decider_state,
+)
 from pr_review_extractor.models import (
     DeciderAssessment,
     HandwrittenAssessment,
@@ -92,6 +96,7 @@ AI_TEMPLATE_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"###\s*(?:✅|❌|⚠️)\s*\*\*recommendation:", re.IGNORECASE),
     re.compile(r"^\s*(?:>\s*)?\*\*assessment\*\*:\s*(?:request changes|approve|comment)\b", re.IGNORECASE | re.MULTILINE),
     re.compile(r"🤖\s*generated\b", re.IGNORECASE),
+    re.compile(r"^\s*LLM:\s*\[", re.IGNORECASE),  # AI text relayed under a human account
     re.compile(r"summary by (?:coderabbit|copilot|ai|sourcery|ellipsis|greptile)", re.IGNORECASE),
     re.compile(r"<!--\s*(?:walkthrough|auto-generated|coderabbit|copilot|summary)", re.IGNORECASE),
     re.compile(r"^##\s+(?:walkthrough|summary of changes|pr summary|ai review)\b", re.IGNORECASE | re.MULTILINE),
@@ -398,7 +403,7 @@ def _is_automated(profile: Any) -> bool:
 
 def _turn_label(turn: ThreadTurn) -> str:
     if turn.is_automated_reviewer:
-        return "automated reviewer, context only"
+        return AUTOMATED_TURN_LABEL
     if turn.is_pr_author:
         return f"PR author, {turn.trust_tier}" if turn.is_trusted_reviewer else "PR author"
     return turn.trust_tier

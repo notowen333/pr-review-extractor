@@ -190,6 +190,7 @@ class DeciderAssessment(BaseModel):
     model: str = ""
     latency_ms: float | None = None
     rejection_reason: str | None = None
+    pushback_prob: float | None = None
 
 
 class ThreadTurn(BaseModel):

@@ -210,3 +210,44 @@ def test_dedup_clusters_within_partition_and_keeps_highest_tier() -> None:
     assert len(clusters) == 1
     assert clusters[0]["keep"]["memoryRecordId"] == "b"
     assert [r["memoryRecordId"] for r in clusters[0]["delete"]] == ["a"]
+
+
+def test_bot_threads_ask_pushback_question_and_reject_confirmations() -> None:
+    from pr_review_extractor.config import DeciderConfig
+    from pr_review_extractor.decider import StrandsDeciderClient, parse_decider_response
+
+    bot_state = "Review Comment:\n@review-ai (automated reviewer, context only): bug\n\n@dev (PR author, senior): Fixed."
+    plain_state = "Review Comment:\nWe should bound retries."
+
+    class FakeRuntime:
+        def __init__(self) -> None:
+            self.payloads: list[dict] = []
+
+        def invoke_endpoint(self, **kw):  # noqa: ANN003, ANN201
+            import io
+            import json as _json
+
+            payload = _json.loads(kw["Body"])
+            self.payloads.append(payload)
+            answers = {
+                "is_generalizable": {"noul": 0.9},
+                "is_handwritten_judgment": {"noul": 0.9},
+                "knowledge_category": {"choice": "bug_or_pitfall", "confidence": 0.9},
+                "substance_level": {"score": 0.8},
+            }
+            if "is_pushback" in payload["questions"]:
+                answers["is_pushback"] = {"noul": 0.1}
+            return {"Body": io.BytesIO(_json.dumps({"answers": answers}).encode())}
+
+    rt = FakeRuntime()
+    client = StrandsDeciderClient(DeciderConfig(), "ep", runtime_client=rt)
+    bot_res = client.evaluate_state(bot_state)
+    plain_res = client.evaluate_state(plain_state)
+    assert "is_pushback" in rt.payloads[0]["questions"] and "is_pushback" not in rt.payloads[1]["questions"]
+    assert bot_res.keep is False and bot_res.rejection_reason == "decider_bot_thread_not_pushback"
+    assert plain_res.keep is True
+    # Non-bot cache keys are unchanged by the pushback question (so old SageMaker cache still hits)
+    import hashlib
+
+    assert client._state_hash(plain_state) == hashlib.sha256(plain_state.encode()).hexdigest()[:32]
+    assert parse_decider_response({"answers": {}}, DeciderConfig()).pushback_prob is None
