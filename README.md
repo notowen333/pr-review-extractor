@@ -10,13 +10,15 @@ Geared toward `strands-agents/harness-SDK` ([configs/harness-sdk.yaml](configs/h
 
 ```mermaid
 flowchart LR
-    GH["GitHub Historical PRs\n(MERGED/CLOSED, labels, CODEOWNERS)"] --> S1["Stage 1: Trust & $0 Filter\n(bots, AI templates, LGTM, macros)"]
-    S1 --> S2["Stage 2: Decider Classifier\n(Strands Decider v2 or Haiku 4.5)"]
-    S2 --> G["Write-Time Admission Gate\n(per-tier quality bar + combined_weight)"]
-    G --> EV["PR Session Shaping\n(ASSISTANT=diff, USER=maintainer + review_tag)"]
-    EV --> AC["AgentCore Memory\n(standards + preferences, Sonnet 4.6)"]
-    AC --> Q["Downstream PR Reviewer\n(Stage A domain -> Stage B diff -> Waivers)"]
+    A["GitHub PR history"] --> B["Trust + Stage 1 filters"]
+    B --> C["Stage 2 Decider"]
+    C --> D["Admission gate"]
+    D --> E["Events<br/>PR × module, oldest first"]
+    E --> F[("AgentCore Memory<br/>standards · preferences")]
+    F --> G["PR reviewer<br/>plain filtered retrieval"]
 ```
+
+Step-by-step details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### 1. Ingestion & Curation Rules
 
