@@ -14,6 +14,7 @@ from pr_review_extractor.ingestor import (
 )
 from pr_review_extractor.models import (
     GitHubUser,
+    PreparedMemoryEvent,
     RawPullRequest,
     RawReviewComment,
     RawReviewThread,
@@ -46,38 +47,21 @@ def test_generated_by_marker_only_matches_tool_signatures() -> None:
     assert assess_handwritten_feedback(bot, wcfg).is_ai_or_templated is True
 
 
+MODELS_PY = "src/strands/models/bedrock.py"
+
+
 def _pr(number: int, state: str, threads: list[RawReviewThread], author: GitHubUser) -> RawPullRequest:
-    return RawPullRequest(
-        number=number,
-        title=f"PR {number}",
-        state=state,
-        author=author,
-        created_at=NOW - timedelta(days=10),
-        changed_files=["src/strands/models/bedrock.py"],
-        review_threads=threads,
-    )
+    return RawPullRequest(number=number, title=f"PR {number}", state=state, author=author,
+                          created_at=NOW - timedelta(days=10), changed_files=[MODELS_PY], review_threads=threads)
+
+
+def _comment(cid: str, user: GitHubUser, body: str, days_ago: int = 9, path: str = MODELS_PY) -> RawReviewComment:
+    return RawReviewComment(id=cid, author=user, body=body, created_at=NOW - timedelta(days=days_ago), path=path, line=10)
 
 
 def _thread(tid: str, comments: list[RawReviewComment], outdated: bool) -> RawReviewThread:
-    return RawReviewThread(
-        id=tid,
-        path="src/strands/models/bedrock.py",
-        line=10,
-        is_resolved=True,
-        is_outdated=outdated,
-        comments=comments,
-    )
-
-
-def _comment(cid: str, user: GitHubUser, body: str, days_ago: int = 9) -> RawReviewComment:
-    return RawReviewComment(
-        id=cid,
-        author=user,
-        body=body,
-        created_at=NOW - timedelta(days=days_ago),
-        path="src/strands/models/bedrock.py",
-        line=10,
-    )
+    return RawReviewThread(id=tid, path=comments[0].path, line=10, is_resolved=True, is_outdated=outdated,
+                           comments=comments)
 
 
 def _repo(prs: list[RawPullRequest]) -> ScrapedRepository:
@@ -123,23 +107,11 @@ def test_bot_thread_keeps_bot_as_context_and_trusted_author_reply_as_source() ->
         "We should never fail hard in this path, since a hard failure would break long-running agents "
         "and their session state. Please don't flag this fallback as a bug in future reviews."
     )
-    prs = [
-        _pr(
-            7,
-            "MERGED",
-            [
-                _thread(
-                    "t-bot",
-                    [
-                        _comment("b1", bot, "🟡 The client-side fallback destroys the signed block.", 9),
-                        _comment("b2", author, pushback, 8),
-                    ],
-                    outdated=False,
-                )
-            ],
-            author,
-        )
+    comments = [
+        _comment("b1", bot, "🟡 The client-side fallback destroys the signed block.", 9),
+        _comment("b2", author, pushback, 8),
     ]
+    prs = [_pr(7, "MERGED", [_thread("t-bot", comments, outdated=False)], author)]
     report = score_repository_reviews(_repo(prs), _cfg(), reference_time=NOW)
     unit = next(u for u in report.scored_units if u.unit_id == "pr7-thread-t-bot")
     assert unit.replies_to_bot and unit.primary_author == "author-dev"
@@ -156,21 +128,8 @@ def test_events_are_chronological_split_by_module_and_valid() -> None:
     author = GitHubUser(login="someone", author_association="CONTRIBUTOR")
     old = _thread("t-old", [_comment("c-old", senior, PROSE, days_ago=300)], outdated=False)
     new = _thread("t-new", [_comment("c-new", senior, PROSE + " Also cap it.", days_ago=2)], outdated=True)
-    other = RawReviewThread(
-        id="t-agent",
-        path="strands-ts/src/agent/agent.ts",
-        line=3,
-        comments=[
-            RawReviewComment(
-                id="c-agent",
-                author=senior,
-                body=PROSE + " Same for the agent loop.",
-                created_at=NOW - timedelta(days=2),
-                path="strands-ts/src/agent/agent.ts",
-                line=3,
-            )
-        ],
-    )
+    agent_ts = "strands-ts/src/agent/agent.ts"
+    other = _thread("t-agent", [_comment("c-agent", senior, PROSE + " Same for the agent loop.", 2, agent_ts)], False)
     prs = [_pr(20, "MERGED", [new, other], author), _pr(10, "MERGED", [old], author)]
     report = score_repository_reviews(_repo(prs), _cfg(), reference_time=NOW)
     events = prepare_memory_events(report, _cfg())
@@ -181,35 +140,24 @@ def test_events_are_chronological_split_by_module_and_valid() -> None:
     modules = {e.session_id: e.metadata.get("module", {}).get("stringValue") for e in events}
     assert modules == {"pr-10-models": "models", "pr-20-models": "models", "pr-20-agent": "agent"}
 
-    shape = botocore.session.get_session().get_service_model("bedrock-agentcore")
+    shape = botocore.session.get_session().get_service_model("bedrock-agentcore").operation_model("CreateEvent")
     ingestor = AgentCoreReviewIngestor(_cfg(), memory_id="m-AbCdEf1234", data_client=object())
     for ev in events:
-        rep = ParamValidator().validate(
-            ingestor.build_create_event_kwargs(ev), shape.operation_model("CreateEvent").input_shape
-        )
+        rep = ParamValidator().validate(ingestor.build_create_event_kwargs(ev), shape.input_shape)
         assert not rep.has_errors(), rep.generate_report()
 
 
 def test_dedup_clusters_within_partition_and_keeps_highest_tier() -> None:
     def rec(rid: str, text: str, tier: str, module: str = "models") -> dict:
-        return {
-            "memoryRecordId": rid,
-            "content": {"text": text},
-            "timestamp": "2026-01-01",
-            "metadata": {"trust_tier": {"stringValue": tier}, "module": {"stringValue": module}},
-        }
+        meta = {"trust_tier": {"stringValue": tier}, "module": {"stringValue": module}}
+        return {"memoryRecordId": rid, "content": {"text": text}, "timestamp": "2026-01-01", "metadata": meta}
 
     text = "[RULE] Never swallow asyncio.CancelledError in hooks. When: async hooks. Why: structured cancel."
-    records = [
-        rec("a", text, "team"),
-        rec("b", text, "senior"),
-        rec("c", text, "senior", module="agent"),  # different partition: never merged by AgentCore
-        rec("d", "[RULE] Something entirely different about telemetry spans.", "senior"),
-    ]
+    # "c" is in a different module partition, which AgentCore never merges across
+    records = [rec("a", text, "team"), rec("b", text, "senior"), rec("c", text, "senior", module="agent"),
+               rec("d", "[RULE] Something entirely different about telemetry spans.", "senior")]
     clusters = find_duplicate_clusters(records, threshold=0.9)
-    assert len(clusters) == 1
-    assert clusters[0]["keep"]["memoryRecordId"] == "b"
-    assert [r["memoryRecordId"] for r in clusters[0]["delete"]] == ["a"]
+    assert [(c["keep"]["memoryRecordId"], [r["memoryRecordId"] for r in c["delete"]]) for c in clusters] == [("b", ["a"])]
 
 
 def test_bot_threads_ask_pushback_question_and_reject_confirmations() -> None:
@@ -254,30 +202,23 @@ def test_bot_threads_ask_pushback_question_and_reject_confirmations() -> None:
 
 
 def test_wave_ingestion_waits_between_waves() -> None:
-    from pr_review_extractor.config import ExtractorConfig
-    from pr_review_extractor.ingestor import AgentCoreReviewIngestor
-    from pr_review_extractor.models import PreparedMemoryEvent
-
     calls: list[str] = []
 
     class Fake:
-        def create_event(self, **kw):  # noqa: ANN001, ANN003, ANN201
+        def create_event(self, **kw):  # noqa: ANN003, ANN201
             calls.append("event")
             return {"event": {"eventId": "e"}}
 
     cfg = ExtractorConfig(repo="o/r", ingestion={"wave_size": 2, "rate_limit_delay_seconds": 0})
     ing = AgentCoreReviewIngestor(cfg, memory_id="m-AbCdEf1234", data_client=Fake())
     ing.wait_for_extraction = lambda: calls.append("wait")  # type: ignore[method-assign]
-    ev = PreparedMemoryEvent(pr_number=1, pr_title="t", actor_id="a", session_id="s", event_timestamp=datetime(2026, 1, 1, tzinfo=UTC),
+    ev = PreparedMemoryEvent(pr_number=1, pr_title="t", actor_id="a", session_id="s", event_timestamp=NOW,
                              max_combined_weight=0.5, avg_combined_weight=0.5, unit_ids=["u"], payload=[], metadata={})
     ing.ingest_events([ev] * 5)
     assert calls == ["event", "event", "wait", "event", "event", "wait", "event"]  # no wait after the last wave
 
 
 def test_wait_for_extraction_needs_stable_ids() -> None:
-    from pr_review_extractor.config import ExtractorConfig
-    from pr_review_extractor.ingestor import AgentCoreReviewIngestor
-
     snaps = iter([{"a"}, {"a", "b"}, {"a", "c"}, {"a", "c"}, {"a", "c"}])  # a merge swaps b->c at equal count
 
     class Fake:

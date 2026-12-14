@@ -8,22 +8,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 AuthorAssociation = Literal[
-    "OWNER",
-    "MEMBER",
-    "COLLABORATOR",
-    "CONTRIBUTOR",
-    "FIRST_TIME_CONTRIBUTOR",
-    "FIRST_TIMER",
-    "MANNEQUIN",
-    "NONE",
+    "OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE"
 ]
 
-TrustTier = Literal[
-    "senior",
-    "high_volume",
-    "team",
-    "untrusted",
-]
+TrustTier = Literal["senior", "high_volume", "team", "untrusted"]
 
 ReviewUnitKind = Literal["review_thread", "review_body", "issue_comment"]
 
@@ -44,8 +32,6 @@ class CodeownersRule(BaseModel):
 
 
 class RawReviewComment(BaseModel):
-    """A single comment inside a PR review thread (inline on a diff)."""
-
     id: str
     author: GitHubUser
     body: str
@@ -59,8 +45,6 @@ class RawReviewComment(BaseModel):
 
 
 class RawReviewThread(BaseModel):
-    """An inline PR review thread anchored to a file/diff location."""
-
     id: str
     path: str | None = None
     line: int | None = None
@@ -71,8 +55,6 @@ class RawReviewThread(BaseModel):
 
 
 class RawReview(BaseModel):
-    """Top-level PR review submission (APPROVED, CHANGES_REQUESTED, COMMENTED)."""
-
     id: str
     author: GitHubUser
     state: str  # APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED
@@ -82,8 +64,6 @@ class RawReview(BaseModel):
 
 
 class RawIssueComment(BaseModel):
-    """General PR conversation comment (not anchored to a diff line)."""
-
     id: str
     author: GitHubUser
     body: str
@@ -92,8 +72,6 @@ class RawIssueComment(BaseModel):
 
 
 class RawPullRequest(BaseModel):
-    """Complete historical PR record scraped from GitHub."""
-
     number: int
     title: str
     body: str = ""
@@ -116,8 +94,6 @@ class RawPullRequest(BaseModel):
 
 
 class RepoContributorStats(BaseModel):
-    """Repository-wide contributor metadata collected from REST + PR history."""
-
     login: str
     user_type: str = "User"
     commit_count: int = 0
@@ -131,8 +107,6 @@ class RepoContributorStats(BaseModel):
 
 
 class ScrapedRepository(BaseModel):
-    """Full historical snapshot persisted to local cache between pipeline stages."""
-
     repo: str
     scraped_at: datetime
     default_branch: str = "main"
@@ -143,8 +117,6 @@ class ScrapedRepository(BaseModel):
 
 
 class ContributorTrustProfile(BaseModel):
-    """Computed trust score, tier, and full signal breakdown for a contributor."""
-
     login: str
     trusted: bool
     is_bot: bool = False
@@ -161,8 +133,6 @@ class ContributorTrustProfile(BaseModel):
 
 
 class HandwrittenAssessment(BaseModel):
-    """Detailed assessment of whether feedback is substantive hand-written human critique."""
-
     score: float = Field(ge=0.0, le=1.0)
     is_boilerplate: bool = False
     is_command: bool = False
@@ -177,8 +147,6 @@ class HandwrittenAssessment(BaseModel):
 
 
 class DeciderAssessment(BaseModel):
-    """Structured Stage-2 classification output from Strands Decider v2 on SageMaker."""
-
     keep: bool
     generalizable_prob: float = Field(ge=0.0, le=1.0)
     handwritten_prob: float = Field(ge=0.0, le=1.0)
@@ -194,8 +162,6 @@ class DeciderAssessment(BaseModel):
 
 
 class ThreadTurn(BaseModel):
-    """One turn in a curated review discussion."""
-
     author: str
     is_pr_author: bool
     is_trusted_reviewer: bool
@@ -207,8 +173,6 @@ class ThreadTurn(BaseModel):
 
 
 class ScoredReviewUnit(BaseModel):
-    """A single filtered, dual-weighted unit of PR review knowledge."""
-
     unit_id: str
     repo: str
     pr_number: int
@@ -241,8 +205,6 @@ class ScoredReviewUnit(BaseModel):
 
 
 class ScoringReport(BaseModel):
-    """Complete output of the trust + weighting pass, saved for inspection or ingestion."""
-
     repo: str
     generated_at: datetime
     total_prs_scanned: int
@@ -255,8 +217,6 @@ class ScoringReport(BaseModel):
 
 
 class PreparedMemoryEvent(BaseModel):
-    """A ready-to-send AgentCore Memory create_event payload."""
-
     pr_number: int
     pr_title: str
     actor_id: str

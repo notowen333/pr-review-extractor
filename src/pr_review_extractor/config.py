@@ -18,7 +18,6 @@ class UserTrustOverride(BaseModel):
     trusted: bool | None = None
     weight: float | None = Field(default=None, ge=0.0, le=1.0)
     tier: Literal["senior", "high_volume", "team"] | None = None
-    note: str = ""
 
 
 class TrustConfig(BaseModel):
@@ -33,83 +32,36 @@ class TrustConfig(BaseModel):
     @field_validator("senior_engineers", "exclude_users", mode="before")
     @classmethod
     def _normalize_login_list(cls, value: list[str] | None) -> list[str]:
-        if not value:
-            return []
-        return [u.lower().lstrip("@") for u in value]
+        return [u.lower().lstrip("@") for u in value or []]
 
     @field_validator("users", mode="before")
     @classmethod
     def _normalize_user_keys(cls, value: dict[str, object] | None) -> dict[str, object]:
-        if not value:
-            return {}
-        return {k.lower().lstrip("@"): v for k, v in value.items()}
+        return {k.lower().lstrip("@"): v for k, v in (value or {}).items()}
 
 
 class WeightingConfig(BaseModel):
     """Controls review feedback filtering and recency decay."""
 
-    min_weight: float = Field(
-        default=0.30,
-        ge=0.0,
-        le=1.0,
-        description=(
-            "Safety floor on combined_weight. Under the default tier_min_quality gates this never binds "
-            "(lowest admissible combined_weight is ~0.33), so admission is decided by tier_min_quality."
-        ),
-    )
-    acted_on_boost: float = Field(
-        default=1.10,
-        ge=1.0,
-        le=1.5,
-        description=(
-            "Multiplier on the gated quality score for inline threads on MERGED PRs whose commented lines "
-            "changed afterwards (GitHub isOutdated). All other units are left unchanged (no penalty)."
-        ),
-    )
-    tier_min_quality: dict[str, float] = Field(
-        default_factory=lambda: {
-            "senior": 0.67,
-            "high_volume": 0.72,
-            "team": 0.79,
-        },
-        description=(
-            "Write-time admission bar on handwritten/decider quality score per trust tier. "
-            "Senior feedback enters more easily (~top 80%) while team feedback requires a higher "
-            "bar (~top third), so senior rules naturally dominate retrieval without read-time hacks."
-        ),
-    )
-    recency_half_life_days: int | None = Field(
-        default=540,
-        ge=30,
-        description="Gentle recency decay half-life in days; set null to disable.",
-    )
+    # Safety floor; never binds under default tier_min_quality (lowest admissible weight is ~0.33).
+    min_weight: float = Field(default=0.30, ge=0.0, le=1.0)
+    # Boost for inline threads on MERGED PRs whose lines later changed (isOutdated); no penalty otherwise.
+    acted_on_boost: float = Field(default=1.10, ge=1.0, le=1.5)
+    # Write-time admission bar per tier (senior ~top 80%, team ~top third) so senior rules
+    # dominate retrieval without read-time hacks.
+    tier_min_quality: dict[str, float] = Field(default_factory=lambda: {"senior": 0.67, "high_volume": 0.72, "team": 0.79})
+    recency_half_life_days: int | None = Field(default=540, ge=30)  # null disables recency decay
     include_pr_author_context_replies: bool = True
-    boilerplate_repeat_threshold: int = Field(
-        default=3,
-        ge=2,
-        description="Penalize identical comments repeated across >= N distinct PRs.",
-    )
+    boilerplate_repeat_threshold: int = Field(default=3, ge=2)  # identical comment on >= N PRs
 
 
 class ScrapeConfig(BaseModel):
     """Controls historical GitHub PR scraping."""
 
-    states: list[Literal["MERGED", "CLOSED", "OPEN"]] = Field(
-        default_factory=lambda: ["MERGED", "CLOSED"]
-    )
-    max_prs: int | None = Field(
-        default=None,
-        ge=1,
-        description="Optional cap on PRs to scrape; null scrapes full history.",
-    )
-    since: str | None = Field(
-        default=None,
-        description="Optional ISO-8601 date/timestamp cutoff (e.g. '2024-01-01').",
-    )
-    until: str | None = Field(
-        default=None,
-        description="Optional ISO-8601 upper bound timestamp.",
-    )
+    states: list[Literal["MERGED", "CLOSED", "OPEN"]] = Field(default_factory=lambda: ["MERGED", "CLOSED"])
+    max_prs: int | None = Field(default=None, ge=1)  # null scrapes full history
+    since: str | None = None  # ISO-8601 lower bound, e.g. '2024-01-01'
+    until: str | None = None  # ISO-8601 upper bound
     skip_drafts: bool = True
     include_issue_comments: bool = True
     max_diff_hunk_chars: int = Field(default=1400, ge=200, le=10000)
@@ -118,13 +70,11 @@ class ScrapeConfig(BaseModel):
 
 
 class DeciderConfig(BaseModel):
-    """Configuration for Stage-2 review comment classification (Bedrock Haiku or SageMaker Strands Decider)."""
+    """Stage-2 review comment classification (Strands Decider v2 on SageMaker)."""
 
     enabled: bool = False
-    provider: Literal["bedrock", "sagemaker"] = "bedrock"
     mode: Literal["decider", "hybrid"] = "hybrid"
     region: str = "us-east-1"
-    bedrock_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     endpoint_name: str | None = None
     ephemeral: bool = True
     jumpstart_model_id: str = "huggingface-decider-strands-decider-e4b-gemma4-v2-2611"
@@ -140,10 +90,7 @@ class DeciderConfig(BaseModel):
 class AgentCoreMemoryConfig(BaseModel):
     """Configuration for the Amazon Bedrock AgentCore Memory resource."""
 
-    memory_name: str = Field(
-        default="pr_review_knowledge_memory",
-        description="Must match ^[a-zA-Z][a-zA-Z0-9_]{0,47}$.",
-    )
+    memory_name: str = "pr_review_knowledge_memory"
     description: str = (
         "Historical pull request review knowledge extracted from trusted maintainers, "
         "weighted by contributor authority and hand-written review substance."
@@ -156,38 +103,22 @@ class AgentCoreMemoryConfig(BaseModel):
     record_expiry_days: int | None = Field(default=None, ge=1, le=3650)
     extraction_model_id: str = "global.anthropic.claude-sonnet-4-6"
     consolidation_model_id: str = "global.anthropic.claude-sonnet-4-6"
-    reflection_model_id: str = "global.anthropic.claude-sonnet-4-6"
     enable_semantic_strategy: bool = True
     enable_preference_strategy: bool = True
-    enable_episodic_strategy: bool = False
     enable_metadata_schema: bool = True
     namespace_prefix: str = "/review-knowledge"
-    repo_languages: list[str] = Field(
-        default_factory=lambda: ["python", "typescript", "rust"],
-        description="Languages indexed in sdk_language (max 10); general/cross-SDK rules tag all repo languages.",
-    )
-    priority_labels: dict[str, list[str]] = Field(
-        default_factory=dict,
-        description=(
-            "Optional mapping from canonical review_tag (e.g. 'api-bar-raiser') to GitHub PR label names. "
-            "Propagated deterministically via STRICTLY_CONSISTENT metadata so callers can filter by review_tag."
-        ),
-    )
-    module_path_roots: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Path prefixes stripped before deriving the deterministic `module` key (first directory "
-            "left after the longest matching root). Lets Python/TS trees and repo reorganizations map "
-            "to the same package name, e.g. 'strands-py/src/strands/' and 'strands-ts/src/' -> 'models'."
-        ),
-    )
+    # Languages indexed in sdk_language (max 10); general/cross-SDK rules tag all repo languages.
+    repo_languages: list[str] = Field(default_factory=lambda: ["python", "typescript", "rust"])
+    # review_tag (e.g. 'api-bar-raiser') -> PR label names, stored as filterable metadata.
+    priority_labels: dict[str, list[str]] = Field(default_factory=dict)
+    # Prefixes stripped before taking the first directory as `module`, so Python/TS trees and
+    # repo reorganizations map to the same package name.
+    module_path_roots: list[str] = Field(default_factory=list)
     domain_context: str = (
         "Software engineering pull request code reviews covering architecture, API contracts, "
         "correctness, testing, error handling, security, performance, and repository conventions."
     )
-    tags: dict[str, str] = Field(
-        default_factory=lambda: {"Domain": "PRReviewKnowledge", "ManagedBy": "pr-review-extractor"}
-    )
+    tags: dict[str, str] = Field(default_factory=lambda: {"Domain": "PRReviewKnowledge", "ManagedBy": "pr-review-extractor"})
 
     @field_validator("memory_name")
     @classmethod
@@ -216,26 +147,20 @@ class IngestionConfig(BaseModel):
     max_event_chars: int = Field(default=18000, ge=2000, le=100000)
     actor_id_override: str | None = None
     rate_limit_delay_seconds: float = Field(default=0.2, ge=0.0, le=30.0)
-    wave_size: int = Field(
-        default=50,
-        ge=0,
-        description=(
-            "Events per chronological wave; 0 sends everything at once. AgentCore extracts events in "
-            "parallel, and rules extracted concurrently never consolidate with each other (verified with a "
-            "probe: a near-duplicate sent after its twin settled was merged, two sent together were not). "
-            "Waiting for each wave to settle lets later decisions merge into earlier ones."
-        ),
-    )
-    wave_min_wait_seconds: float = Field(default=90.0, ge=0.0, description="Extraction took ~60-90s to appear.")
+    # Events per chronological wave (0 = all at once). Rules extracted concurrently never consolidate
+    # with each other (probe: a near-duplicate sent after its twin settled merged; two sent together
+    # did not), so waiting for each wave to settle lets later decisions merge into earlier ones.
+    wave_size: int = Field(default=50, ge=0)
+    wave_min_wait_seconds: float = Field(default=90.0, ge=0.0)  # extraction took ~60-90s to appear
     wave_poll_seconds: float = Field(default=30.0, gt=0.0)
-    wave_stable_polls: int = Field(default=2, ge=1, description="Unchanged record-ID snapshots needed to call a wave settled.")
+    wave_stable_polls: int = Field(default=2, ge=1)  # unchanged record-ID snapshots = settled
     wave_max_wait_seconds: float = Field(default=900.0, gt=0.0)
 
 
 class ExtractorConfig(BaseModel):
     """Top-level configuration for a repository extraction & AgentCore Memory setup."""
 
-    repo: str = Field(description="GitHub repository in 'owner/repo' format.")
+    repo: str  # 'owner/repo'
     scrape: ScrapeConfig = Field(default_factory=ScrapeConfig)
     trust: TrustConfig = Field(default_factory=TrustConfig)
     weighting: WeightingConfig = Field(default_factory=WeightingConfig)
@@ -270,14 +195,12 @@ class ExtractorConfig(BaseModel):
 
 def load_config(path: str | Path) -> ExtractorConfig:
     """Load and validate an ExtractorConfig from a YAML file."""
-    config_path = Path(path)
-    with config_path.open("r", encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh) or {}
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     return ExtractorConfig.model_validate(raw)
 
 
 def sanitize_memory_name(repo: str, suffix: str = "pr_review_memory") -> str:
-    """Build a valid AgentCore Memory name matching ^[a-zA-Z][a-zA-Z0-9_]{0,47}$."""
+    """Build a valid AgentCore Memory name matching MEMORY_NAME_RE."""
     slug = re.sub(r"[^a-zA-Z0-9]+", "_", repo).strip("_")
     base = f"{slug}_{suffix}" if suffix else slug
     if not base or not base[0].isalpha():

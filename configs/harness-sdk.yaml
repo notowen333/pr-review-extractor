@@ -24,12 +24,10 @@ trust:
     - "^strands-.*bot$"
 
 decider:
-  # Default: serverless Bedrock Claude Haiku 4.5 (0s cold start, cached locally).
-  # Pass --no-decider for heuristics-only, or --decider-endpoint <name> for SageMaker Strands Decider v2.
+  # Strands Decider v2 on SageMaker. Pass --decider-endpoint <name> to reuse a running endpoint;
+  # otherwise an ephemeral one is deployed and deleted after the run. --no-decider = heuristics only.
   enabled: true
-  provider: bedrock
   region: us-east-1
-  bedrock_model_id: us.anthropic.claude-haiku-4-5-20251001-v1:0
 
 memory:
   memory_name: strands_harness_sdk_pr_reviews

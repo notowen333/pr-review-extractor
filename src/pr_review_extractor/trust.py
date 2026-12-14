@@ -16,24 +16,13 @@ from pr_review_extractor.models import (
 )
 
 ASSOCIATION_RANK: dict[AuthorAssociation, int] = {
-    "NONE": 0,
-    "MANNEQUIN": 0,
-    "FIRST_TIMER": 1,
-    "FIRST_TIME_CONTRIBUTOR": 1,
-    "CONTRIBUTOR": 2,
-    "COLLABORATOR": 3,
-    "MEMBER": 4,
-    "OWNER": 5,
-}
+    "NONE": 0, "MANNEQUIN": 0, "FIRST_TIMER": 1, "FIRST_TIME_CONTRIBUTOR": 1,
+    "CONTRIBUTOR": 2, "COLLABORATOR": 3, "MEMBER": 4, "OWNER": 5,
+}  # fmt: skip
 
 TEAM_ASSOCIATIONS: set[AuthorAssociation] = {"OWNER", "MEMBER", "COLLABORATOR"}
 
-TIER_WEIGHTS: dict[TrustTier, float] = {
-    "senior": 1.00,
-    "high_volume": 0.78,
-    "team": 0.65,
-    "untrusted": 0.00,
-}
+TIER_WEIGHTS: dict[TrustTier, float] = {"senior": 1.00, "high_volume": 0.78, "team": 0.65, "untrusted": 0.00}
 
 # Activity gates for automatic classification of org/repo team members
 HIGH_VOLUME_MIN_MERGES = 50
@@ -43,48 +32,23 @@ TEAM_MIN_REVIEWS = 5
 TEAM_MIN_COMMITS = 10
 
 DEFAULT_BOT_PATTERNS: tuple[str, ...] = (
-    r".*\[bot\]$",
-    r".*[-_]bot$",
-    r".*[-_]agent$",
-    r"^agent[-_]",
-    r"^dependabot",
-    r"^renovate",
-    r"^github-actions$",
-    r"^coderabbit",
-    r"^copilot",
-    r"^codecov",
-    r"^coveralls",
-    r"^sonarcloud",
-    r"^mergify",
-    r"^pre-commit-ci",
-    r"^cla-assistant",
-    r"^snyk",
-    r"^graphite-app",
-    r"^sourcery-ai",
-    r"^ellipsis-dev",
-    r"^greptile",
-    r"^qodo",
-    r"^sweep-ai",
-    r"^kodiak-robot",
-    r"^bors$",
-    r"^ghost$",
-    r"^stale$",
-    r"^aws-cdk-automation$",
-)
+    r".*\[bot\]$", r".*[-_]bot$", r".*[-_]agent$", r"^agent[-_]",
+    r"^dependabot", r"^renovate", r"^github-actions$", r"^coderabbit", r"^copilot",
+    r"^codecov", r"^coveralls", r"^sonarcloud", r"^mergify", r"^pre-commit-ci",
+    r"^cla-assistant", r"^snyk", r"^graphite-app", r"^sourcery-ai", r"^ellipsis-dev",
+    r"^greptile", r"^qodo", r"^sweep-ai", r"^kodiak-robot",
+    r"^bors$", r"^ghost$", r"^stale$", r"^aws-cdk-automation$",
+)  # fmt: skip
 
 
-def is_bot_account(
-    login: str,
-    user_type: str = "User",
-    extra_patterns: list[str] | None = None,
-) -> bool:
+def is_bot_account(login: str, user_type: str = "User", extra_patterns: list[str] | None = None) -> bool:
     """Return True if a GitHub account is a bot, mannequin, or known automation account."""
     if user_type.lower() in {"bot", "mannequin", "organization"}:
         return True
     normalized = login.lower().lstrip("@")
     if not normalized:
         return True
-    patterns = list(DEFAULT_BOT_PATTERNS) + list(extra_patterns or [])
+    patterns = (*DEFAULT_BOT_PATTERNS, *(extra_patterns or []))
     return any(re.search(pat, normalized, re.IGNORECASE) for pat in patterns)
 
 
@@ -98,14 +62,11 @@ def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContr
     codeowner_map = all_individual_codeowners(scraped.codeowners_rules)
     collaborator_set = {login.lower() for login in scraped.collaborator_logins}
 
-    def ensure(
-        login: str,
-        user_type: str = "User",
-        association: AuthorAssociation = "NONE",
-    ) -> RepoContributorStats:
+    def ensure(login: str, user_type: str = "User", association: AuthorAssociation = "NONE") -> RepoContributorStats:
         key = login.lower().lstrip("@")
-        if key not in stats:
-            stats[key] = RepoContributorStats(
+        entry = stats.get(key)
+        if entry is None:
+            entry = stats[key] = RepoContributorStats(
                 login=key,
                 user_type=user_type,
                 commit_count=scraped.contributor_commits.get(key, 0),
@@ -113,7 +74,6 @@ def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContr
                 in_codeowners=key in codeowner_map,
                 codeowner_patterns=list(codeowner_map.get(key, [])),
             )
-        entry = stats[key]
         if user_type.lower() in {"bot", "mannequin"}:
             entry.user_type = user_type
         entry.best_association = _higher_association(entry.best_association, association)
@@ -121,7 +81,7 @@ def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContr
             entry.best_association = _higher_association(entry.best_association, "COLLABORATOR")
         return entry
 
-    def observe_user(user: GitHubUser) -> RepoContributorStats:
+    def observe(user: GitHubUser) -> RepoContributorStats:
         return ensure(user.normalized_login, user.user_type, user.author_association)
 
     for login, count in scraped.contributor_commits.items():
@@ -133,33 +93,28 @@ def collect_contributor_stats(scraped: ScrapedRepository) -> dict[str, RepoContr
         ensure(login)
 
     for pr in scraped.pull_requests:
-        pr_author = observe_user(pr.author)
+        pr_author = observe(pr.author)
         if pr.state == "MERGED":
             pr_author.authored_merged_prs += 1
-
         if pr.merged_by is not None:
-            merger = observe_user(pr.merged_by)
-            merger.merged_prs_count += 1
+            observe(pr.merged_by).merged_prs_count += 1
 
-        reviewers_counted_on_pr: set[str] = set()
+        # A reviewer counts once per PR: a substantive/verdict review or any non-empty inline comment
+        reviewers_on_pr: set[str] = set()
         for rev in pr.reviews:
-            reviewer = observe_user(rev.author)
+            reviewer = observe(rev.author)
             if reviewer.login != pr_author.login:
                 if rev.state == "CHANGES_REQUESTED":
                     reviewer.changes_requested_given += 1
                 if rev.body.strip() or rev.state in {"CHANGES_REQUESTED", "APPROVED"}:
-                    reviewers_counted_on_pr.add(reviewer.login)
-
-        for thread in pr.review_threads:
-            for c in thread.comments:
-                commenter = observe_user(c.author)
-                if commenter.login != pr_author.login and c.body.strip():
-                    reviewers_counted_on_pr.add(commenter.login)
-
+                    reviewers_on_pr.add(reviewer.login)
+        for c in (c for thread in pr.review_threads for c in thread.comments):
+            commenter = observe(c.author)
+            if commenter.login != pr_author.login and c.body.strip():
+                reviewers_on_pr.add(commenter.login)
         for ic in pr.issue_comments:
-            observe_user(ic.author)
-
-        for rlogin in reviewers_counted_on_pr:
+            observe(ic.author)
+        for rlogin in reviewers_on_pr:
             stats[rlogin].reviews_given += 1
 
     return stats
@@ -169,7 +124,6 @@ def _auto_tier(st: RepoContributorStats) -> TrustTier:
     """Assign discrete automatic tier for a non-bot, non-override contributor."""
     if st.best_association not in TEAM_ASSOCIATIONS and not st.in_codeowners:
         return "untrusted"
-
     if (
         st.best_association == "OWNER"
         or st.in_codeowners
@@ -177,112 +131,71 @@ def _auto_tier(st: RepoContributorStats) -> TrustTier:
         or st.reviews_given >= HIGH_VOLUME_MIN_REVIEWS
     ):
         return "high_volume"
-
     if (
         st.merged_prs_count >= TEAM_MIN_MERGES
         or st.reviews_given >= TEAM_MIN_REVIEWS
         or st.commit_count >= TEAM_MIN_COMMITS
     ):
         return "team"
-
     return "untrusted"
 
 
-def score_contributors(
-    scraped: ScrapedRepository,
-    config: TrustConfig,
-) -> dict[str, ContributorTrustProfile]:
+def score_contributors(scraped: ScrapedRepository, config: TrustConfig) -> dict[str, ContributorTrustProfile]:
     """Assign discrete trust buckets (senior / high_volume / team / untrusted) to contributors."""
     all_stats = collect_contributor_stats(scraped)
-
     senior_set = set(config.senior_engineers)
-    excluded_set = set(config.exclude_users)
-
     # Ensure manually listed users appear even if absent from scraped PR window
     for login in senior_set | set(config.users.keys()):
-        if login not in all_stats:
-            all_stats[login] = RepoContributorStats(login=login)
+        all_stats.setdefault(login, RepoContributorStats(login=login))
 
     profiles: dict[str, ContributorTrustProfile] = {}
-
     for login, st in sorted(all_stats.items()):
         override = config.users.get(login)
         bot = is_bot_account(st.login, st.user_type, config.extra_bot_patterns)
-
-        if login in excluded_set or (override and override.trusted is False):
-            profiles[login] = ContributorTrustProfile(
-                login=login,
-                trusted=False,
-                is_bot=bot,
-                excluded=True,
-                exclusion_reason="explicitly_excluded",
-                author_weight=0.0,
-                tier="untrusted",
-                override_applied=override is not None,
-                best_association=st.best_association,
-                in_codeowners=st.in_codeowners,
-                codeowner_patterns=st.codeowner_patterns,
-                stats=st,
-            )
-            continue
-
-        is_senior_listed = login in senior_set
-        explicit_allow = is_senior_listed or (
+        explicit_allow = login in senior_set or (
             override is not None
             and (override.trusted is True or override.weight is not None or override.tier is not None)
         )
+        common = {
+            "login": login,
+            "best_association": st.best_association,
+            "in_codeowners": st.in_codeowners,
+            "codeowner_patterns": st.codeowner_patterns,
+            "stats": st,
+        }
 
-        if bot and not explicit_allow:
+        if login in config.exclude_users or (override and override.trusted is False):
+            reason, override_applied = "explicitly_excluded", override is not None
+        elif bot and not explicit_allow:
+            reason, override_applied = "bot_account", False
+        elif config.require_allowlist and not explicit_allow:
+            reason, override_applied = "not_in_allowlist", False
+        else:
+            reason = None
+        if reason is not None:
             profiles[login] = ContributorTrustProfile(
-                login=login,
-                trusted=False,
-                is_bot=True,
-                excluded=True,
-                exclusion_reason="bot_account",
-                author_weight=0.0,
-                tier="untrusted",
-                override_applied=False,
-                best_association=st.best_association,
-                in_codeowners=st.in_codeowners,
-                codeowner_patterns=st.codeowner_patterns,
-                stats=st,
-            )
-            continue
-
-        if config.require_allowlist and not explicit_allow:
-            profiles[login] = ContributorTrustProfile(
-                login=login,
+                **common,
                 trusted=False,
                 is_bot=bot,
                 excluded=True,
-                exclusion_reason="not_in_allowlist",
+                exclusion_reason=reason,
                 author_weight=0.0,
                 tier="untrusted",
-                override_applied=False,
-                best_association=st.best_association,
-                in_codeowners=st.in_codeowners,
-                codeowner_patterns=st.codeowner_patterns,
-                stats=st,
+                override_applied=override_applied,
             )
             continue
 
         if override and override.tier is not None:
             tier: TrustTier = override.tier
-        elif is_senior_listed:
+        elif login in senior_set:
             tier = "senior"
         else:
             auto = _auto_tier(st)
             tier = auto if auto != "untrusted" else ("team" if explicit_allow else "untrusted")
-
-        weight = (
-            override.weight
-            if (override is not None and override.weight is not None)
-            else TIER_WEIGHTS[tier]
-        )
+        weight = override.weight if (override and override.weight is not None) else TIER_WEIGHTS[tier]
         trusted = tier != "untrusted" and weight > 0.0
-
         profiles[login] = ContributorTrustProfile(
-            login=login,
+            **common,
             trusted=trusted,
             is_bot=bot,
             excluded=not trusted,
@@ -290,11 +203,6 @@ def score_contributors(
             author_weight=round(min(1.0, max(0.0, weight)), 4),
             tier=tier if trusted else "untrusted",
             override_applied=explicit_allow,
-            best_association=st.best_association,
-            in_codeowners=st.in_codeowners,
-            codeowner_patterns=st.codeowner_patterns,
             signal_breakdown={"bucket_weight": TIER_WEIGHTS[tier]},
-            stats=st,
         )
-
     return profiles

@@ -5,8 +5,8 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import chain
 from typing import Any
 
 from pr_review_extractor.codeowners import owners_for_path
@@ -20,12 +20,10 @@ from pr_review_extractor.models import (
     DeciderAssessment,
     HandwrittenAssessment,
     RawPullRequest,
-    ReviewUnitKind,
     ScoredReviewUnit,
     ScoringReport,
     ScrapedRepository,
     ThreadTurn,
-    TrustTier,
 )
 from pr_review_extractor.trust import score_contributors
 
@@ -35,7 +33,6 @@ CODEOWNER_PATH_BOOST = 1.15
 CHANGES_REQUESTED_BOOST = 1.20
 INLINE_COMMENT_BOOST = 1.10
 THREAD_DISCUSSION_BOOST = 1.08
-ISSUE_COMMENT_MULTIPLIER = 1.00
 RECENCY_FLOOR = 0.70
 BOT_CONTEXT_MAX_CHARS = 1500
 
@@ -123,33 +120,23 @@ HUMAN_VOICE_RE = re.compile(
 
 
 def _normalize_for_repeat_check(text: str) -> str:
-    cleaned = HTML_COMMENT_RE.sub("", text)
-    cleaned = URL_RE.sub("<url>", cleaned)
-    cleaned = re.sub(r"#\d+", "#N", cleaned)
-    cleaned = re.sub(r"@[A-Za-z0-9_-]+", "@user", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip().lower()
-    return cleaned
+    cleaned = URL_RE.sub("<url>", HTML_COMMENT_RE.sub("", text))
+    cleaned = re.sub(r"@[A-Za-z0-9_-]+", "@user", re.sub(r"#\d+", "#N", cleaned))
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
 
 
 def _extract_prose(body: str) -> tuple[str, bool, int, float]:
-    """Strip code blocks, quotes, checklists, and HTML comments to isolate human prose.
-
-    Returns (prose_text, has_suggestion_block, checklist_count, code_char_ratio).
-    """
-    raw_len = max(len(body.strip()), 1)
-    has_suggestion = bool(SUGGESTION_BLOCK_RE.search(body))
-    checklist_count = len(CHECKLIST_LINE_RE.findall(body))
-
+    """Isolate human prose; returns (prose, has_suggestion_block, checklist_count, code_char_ratio)."""
     code_chars = sum(len(m.group(0)) for m in FENCED_CODE_RE.finditer(body))
-    code_ratio = min(1.0, code_chars / raw_len)
-
-    prose = HTML_COMMENT_RE.sub(" ", body)
-    prose = FENCED_CODE_RE.sub(" ", prose)
-    prose = QUOTE_LINE_RE.sub(" ", prose)
-    prose = CHECKLIST_LINE_RE.sub(" ", prose)
-    prose = URL_RE.sub(" ", prose)
-    prose = re.sub(r"\s+", " ", prose).strip()
-    return prose, has_suggestion, checklist_count, code_ratio
+    prose = body
+    for pattern in (HTML_COMMENT_RE, FENCED_CODE_RE, QUOTE_LINE_RE, CHECKLIST_LINE_RE, URL_RE):
+        prose = pattern.sub(" ", prose)
+    return (
+        re.sub(r"\s+", " ", prose).strip(),
+        bool(SUGGESTION_BLOCK_RE.search(body)),
+        len(CHECKLIST_LINE_RE.findall(body)),
+        min(1.0, code_chars / max(len(body.strip()), 1)),
+    )
 
 
 def assess_handwritten_feedback(
@@ -162,46 +149,32 @@ def assess_handwritten_feedback(
     stripped = body.strip()
     if not stripped:
         return HandwrittenAssessment(score=0.0, is_boilerplate=True, reasons=["empty"])
-
-    # Drop slash commands / bot triggers when all non-empty lines are commands
-    non_empty_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
-    if non_empty_lines and all(COMMAND_LINE_RE.match(ln) for ln in non_empty_lines):
+    lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+    if all(COMMAND_LINE_RE.match(ln) for ln in lines):
         return HandwrittenAssessment(score=0.0, is_command=True, reasons=["bot_or_slash_command"])
-
-    # Drop pure rubber-stamp approvals / acknowledgements
     if BOILERPLATE_EXACT_RE.match(stripped):
         return HandwrittenAssessment(score=0.0, is_boilerplate=True, reasons=["rubber_stamp_boilerplate"])
-
-    # Drop commit-status replies ("Done in 0caf5e871. ...") that report edits rather than review rules
+    # "Done in 0caf5e871. ..." reports an edit rather than stating a review rule
     if COMMIT_STATUS_REPLY_RE.match(stripped):
         return HandwrittenAssessment(score=0.0, is_boilerplate=True, reasons=["commit_status_reply"])
 
     prose, has_suggestion, checklist_count, code_ratio = _extract_prose(stripped)
-    words = WORD_RE.findall(prose)
-    word_count = len(words)
-    sentences = [s.strip() for s in re.split(r"[.!?]+(?:\s+|$)", prose) if len(WORD_RE.findall(s)) >= 3]
-    sentence_count = len(sentences)
+    word_count = len(WORD_RE.findall(prose))
+    sentence_count = sum(1 for s in re.split(r"[.!?]+(?:\s+|$)", prose) if len(WORD_RE.findall(s.strip())) >= 3)
 
     reasons: list[str] = []
-
-    # Check AI / automated template signatures
     is_ai_or_templated = any(pat.search(stripped) for pat in AI_TEMPLATE_MARKERS)
     if checklist_count >= 3 and word_count < 30:
         is_ai_or_templated = True
         reasons.append("checklist_template")
     elif is_ai_or_templated:
         reasons.append("ai_or_template_marker")
-
-    # Pure GitHub suggestion block without human rationale
     is_pure_suggestion = has_suggestion and word_count < MIN_PROSE_WORDS
     if is_pure_suggestion:
         reasons.append("pure_suggestion_without_rationale")
-
-    # Raw code/stacktrace dump without explanation
     is_code_dump = (not has_suggestion) and code_ratio > 0.78 and word_count < 20
     if is_code_dump:
         reasons.append("code_or_log_dump")
-
     if is_repeated_template:
         reasons.append("repeated_across_prs")
 
@@ -214,39 +187,31 @@ def assess_handwritten_feedback(
             reasons=reasons or ["no_prose"],
         )
 
-    # Compute base hand-written quality score in [0, 1]
-    # 1. Prose depth (up to 0.45): smooth ramp from MIN_PROSE_WORDS to ~85 words
+    # Prose depth (<= 0.45): smooth ramp from MIN_PROSE_WORDS to ~85 words
     if word_count < MIN_PROSE_WORDS:
-        prose_component = 0.16 * (word_count / MIN_PROSE_WORDS)
+        score = 0.16 * (word_count / MIN_PROSE_WORDS)
     else:
-        prose_component = 0.18 + 0.27 * min(1.0, math.log1p(word_count - MIN_PROSE_WORDS + 1) / math.log1p(85))
-
-    # 2. Discourse / multi-sentence structure (up to 0.15)
+        score = 0.18 + 0.27 * min(1.0, math.log1p(word_count - MIN_PROSE_WORDS + 1) / math.log1p(85))
+    # Multi-sentence structure (<= 0.15)
     if sentence_count >= 3:
-        sentence_component = 0.15
+        score += 0.15
     elif sentence_count == 2:
-        sentence_component = 0.11
+        score += 0.11
     elif sentence_count == 1 and word_count >= 12:
-        sentence_component = 0.07
+        score += 0.07
     else:
-        sentence_component = 0.02
-
-    # 3. Engineering rationale signals (up to 0.30)
+        score += 0.02
+    # Engineering rationale (<= 0.30)
     rationale_hits = [name for name, pat in RATIONALE_PATTERNS if pat.search(prose)]
-    rationale_component = min(0.30, 0.095 * len(rationale_hits))
-
-    # 4. Human voice & specific inline code references (up to 0.10)
-    specificity_component = 0.0
+    score += min(0.30, 0.095 * len(rationale_hits))
+    # Code-symbol references and direct maintainer voice (<= 0.10)
     if INLINE_CODE_RE.search(stripped):
-        specificity_component += 0.05
+        score += 0.05
         reasons.append("references_code_symbols")
     if HUMAN_VOICE_RE.search(prose):
-        specificity_component += 0.05
+        score += 0.05
         reasons.append("direct_maintainer_voice")
 
-    score = prose_component + sentence_component + rationale_component + specificity_component
-
-    # Apply penalties for non-hand-written / mechanical / templated patterns
     if is_pure_suggestion:
         score = min(score, 0.22)
     if is_code_dump:
@@ -255,14 +220,11 @@ def assess_handwritten_feedback(
         score *= 0.20
     if is_repeated_template:
         score *= 0.12
-
     if rationale_hits:
         reasons.append(f"rationale:{','.join(rationale_hits[:4])}")
 
     return HandwrittenAssessment(
         score=round(min(1.0, max(0.0, score)), 4),
-        is_boilerplate=False,
-        is_command=False,
         is_pure_suggestion=is_pure_suggestion,
         is_ai_or_templated=is_ai_or_templated,
         is_code_dump=is_code_dump,
@@ -274,127 +236,46 @@ def assess_handwritten_feedback(
     )
 
 
-def _recency_multiplier(
-    event_dt: datetime,
-    now: datetime,
-    config: WeightingConfig,
-) -> float:
-    if config.recency_half_life_days is None:
-        return 1.0
-    age_days = max(0.0, (now - event_dt).total_seconds() / 86400.0)
-    decay = 0.5 ** (age_days / float(config.recency_half_life_days))
-    return round(RECENCY_FLOOR + (1.0 - RECENCY_FLOOR) * decay, 4)
-
-
 def _compute_combined_weight(
-    *,
-    author_weight: float,
-    handwritten_score: float,
-    review_state: str,
-    is_inline: bool,
-    is_issue_comment: bool,
-    codeowner_match: bool,
-    multi_turn_discussion: bool,
-    created_at: datetime,
-    now: datetime,
-    config: WeightingConfig,
+    unit: dict[str, Any], handwritten_score: float, now: datetime, config: WeightingConfig
 ) -> tuple[float, dict[str, float]]:
-    review_state_mult = 1.0
-    if review_state == "CHANGES_REQUESTED":
-        review_state_mult = CHANGES_REQUESTED_BOOST
-    elif review_state == "APPROVED":
-        review_state_mult = 0.92
-
-    location_mult = INLINE_COMMENT_BOOST if is_inline else (
-        ISSUE_COMMENT_MULTIPLIER if is_issue_comment else 1.0
-    )
-    codeowner_mult = CODEOWNER_PATH_BOOST if codeowner_match else 1.0
-    thread_mult = THREAD_DISCUSSION_BOOST if multi_turn_discussion else 1.0
-    recency_mult = _recency_multiplier(created_at, now, config)
-
-    raw = (
-        author_weight
-        * handwritten_score
-        * review_state_mult
-        * location_mult
-        * codeowner_mult
-        * thread_mult
-        * recency_mult
-    )
-    combined = round(min(1.0, max(0.0, raw)), 4)
-
+    """Multiply author weight, feedback quality, and context boosts; return (weight, factors)."""
+    state = unit["review_state"]
+    recency = 1.0
+    if config.recency_half_life_days is not None:
+        age_days = max(0.0, (now - unit["created_at"]).total_seconds() / 86400.0)
+        decay = 0.5 ** (age_days / float(config.recency_half_life_days))
+        recency = round(RECENCY_FLOOR + (1.0 - RECENCY_FLOOR) * decay, 4)
+    turns = unit["turns"]
     factors = {
-        "author_term": round(author_weight, 4),
-        "handwritten_term": round(handwritten_score, 4),
-        "review_state_mult": round(review_state_mult, 4),
-        "location_mult": round(location_mult, 4),
-        "codeowner_mult": round(codeowner_mult, 4),
-        "thread_mult": round(thread_mult, 4),
-        "recency_mult": round(recency_mult, 4),
+        "author_term": unit["author_weight"],
+        "handwritten_term": handwritten_score,
+        "review_state_mult": {"CHANGES_REQUESTED": CHANGES_REQUESTED_BOOST, "APPROVED": 0.92}.get(state, 1.0),
+        "location_mult": INLINE_COMMENT_BOOST if unit["kind"] == "review_thread" else 1.0,
+        "codeowner_mult": CODEOWNER_PATH_BOOST if unit["codeowner_match"] else 1.0,
+        # Only review threads can have >1 turn; PR-author participation marks a real discussion
+        "thread_mult": THREAD_DISCUSSION_BOOST if len(turns) >= 2 and any(t.is_pr_author for t in turns) else 1.0,
+        "recency_mult": recency,
     }
-    return combined, factors
+    return round(min(1.0, max(0.0, math.prod(factors.values()))), 4), {k: round(v, 4) for k, v in factors.items()}
 
 
-def _collect_repeated_fingerprints(
-    pull_requests: list[RawPullRequest],
-    threshold: int,
-) -> set[str]:
-    """Identify normalized comment texts repeated verbatim across >= threshold distinct PRs."""
+def _collect_repeated_fingerprints(pull_requests: list[RawPullRequest], threshold: int) -> set[str]:
+    """Normalized comment texts repeated verbatim across >= threshold distinct PRs."""
     pr_counts: Counter[str] = Counter()
     for pr in pull_requests:
-        seen_in_pr: set[str] = set()
-        for rev in pr.reviews:
-            if rev.body.strip():
-                seen_in_pr.add(_normalize_for_repeat_check(rev.body))
-        for thread in pr.review_threads:
-            for c in thread.comments:
-                if c.body.strip():
-                    seen_in_pr.add(_normalize_for_repeat_check(c.body))
-        for ic in pr.issue_comments:
-            if ic.body.strip():
-                seen_in_pr.add(_normalize_for_repeat_check(ic.body))
-        for fp in seen_in_pr:
-            if len(fp) >= 25:
-                pr_counts[fp] += 1
+        bodies = chain(
+            (r.body for r in pr.reviews),
+            (c.body for t in pr.review_threads for c in t.comments),
+            (c.body for c in pr.issue_comments),
+        )
+        fingerprints = {_normalize_for_repeat_check(b) for b in bodies if b.strip()}
+        pr_counts.update(fp for fp in fingerprints if len(fp) >= 25)
     return {fp for fp, cnt in pr_counts.items() if cnt >= threshold}
 
 
-@dataclass
-class _CandidateUnit:
-    unit_id: str
-    pr_number: int
-    pr_title: str
-    pr_url: str
-    pr_state: str
-    pr_labels: list[str]
-    review_tag: str
-    kind: ReviewUnitKind
-    primary_author: str
-    trust_tier: TrustTier
-    author_weight: float
-    review_state: str
-    file_path: str | None
-    line: int | None
-    diff_hunk: str
-    codeowner_match: bool
-    is_resolved: bool
-    is_inline: bool
-    is_issue_comment: bool
-    multi_turn: bool
-    created_at: datetime
-    primary_body: str
-    turns: list[ThreadTurn]
-    heuristic: HandwrittenAssessment
-    url: str
-    acted_on: bool = False
-    replies_to_bot: bool = False
-
-
 def _is_automated(profile: Any) -> bool:
-    """True for bot accounts and explicitly excluded (automation / AI-review) accounts.
-
-    Ordinary untrusted humans (e.g. low-activity outsiders) are NOT automated reviewers.
-    """
+    """Bot or explicitly excluded (automation / AI-review) account; untrusted humans are NOT automated."""
     return bool(
         profile is not None
         and (profile.is_bot or profile.exclusion_reason in {"explicitly_excluded", "bot_account"})
@@ -435,24 +316,46 @@ def score_repository_reviews(
     now = reference_time or datetime.now(UTC)
     profiles = score_contributors(scraped, config.trust)
     wcfg = config.weighting
-    dcfg = config.decider
-    repeated_fps = _collect_repeated_fingerprints(
-        scraped.pull_requests,
-        wcfg.boilerplate_repeat_threshold,
-    )
-
+    repeated_fps = _collect_repeated_fingerprints(scraped.pull_requests, wcfg.boilerplate_repeat_threshold)
     dropped_reasons: Counter[str] = Counter()
-    candidates: list[_CandidateUnit] = []
+    # Each candidate holds the ScoredReviewUnit fields known before Stage-2 / weighting
+    candidates: list[dict[str, Any]] = []
     total_candidates = 0
+
+    def assess(body: str) -> HandwrittenAssessment:
+        is_repeated = _normalize_for_repeat_check(body) in repeated_fps
+        return assess_handwritten_feedback(body, wcfg, is_repeated_template=is_repeated)
+
+    def passes_stage1(assessment: HandwrittenAssessment) -> bool:
+        if _is_hard_stage1_drop(assessment) or (
+            decider_client is None and assessment.score < MIN_HEURISTIC_HANDWRITTEN
+        ):
+            dropped_reasons["below_handwritten_threshold"] += 1
+            return False
+        return True
+
+    def owns_changed_file(pr: RawPullRequest, login: str) -> bool:
+        return any(login in owners_for_path(scraped.codeowners_rules, f) for f in pr.changed_files)
 
     for pr in scraped.pull_requests:
         pr_author_login = pr.author.normalized_login
         pr_labels_lower = {lbl.strip().lower() for lbl in pr.labels}
-        pr_review_tag = "standard"
-        for tag_name, label_list in config.memory.priority_labels.items():
-            if pr_labels_lower & {lbl.strip().lower() for lbl in label_list}:
-                pr_review_tag = tag_name
-                break
+        review_tag = next(
+            (
+                tag
+                for tag, labels in config.memory.priority_labels.items()
+                if pr_labels_lower & {lbl.strip().lower() for lbl in labels}
+            ),
+            "standard",
+        )
+        pr_fields = {
+            "pr_number": pr.number,
+            "pr_title": pr.title,
+            "pr_url": pr.url,
+            "pr_state": pr.state,
+            "pr_labels": list(pr.labels),
+            "review_tag": review_tag,
+        }
 
         # 1. Inline review threads (highest fidelity: anchored to file & diff hunk)
         for thread in pr.review_threads:
@@ -463,56 +366,34 @@ def score_repository_reviews(
             replies_to_bot = bool(thread.comments) and _is_automated(
                 profiles.get(thread.comments[0].author.normalized_login)
             )
-            trusted_comments = []
-            for c in thread.comments:
-                prof = profiles.get(c.author.normalized_login)
-                is_author = c.author.normalized_login == pr_author_login
-                if prof and prof.trusted and (not is_author or replies_to_bot):
-                    trusted_comments.append((c, prof))
-
+            trusted_comments = [
+                (c, prof, assess(c.body))
+                for c in thread.comments
+                if (prof := profiles.get(c.author.normalized_login))
+                and prof.trusted
+                and (c.author.normalized_login != pr_author_login or replies_to_bot)
+            ]
             if not trusted_comments:
                 dropped_reasons["no_trusted_reviewer_in_thread"] += 1
                 continue
 
-            # Select highest-authority trusted reviewer's substantive comment as primary
-            best_tuple: tuple[float, int, HandwrittenAssessment] | None = None
-            for idx, (c, prof) in enumerate(trusted_comments):
-                fp = _normalize_for_repeat_check(c.body)
-                assessment = assess_handwritten_feedback(
-                    c.body,
-                    wcfg,
-                    is_repeated_template=fp in repeated_fps,
-                )
-                rank_val = prof.author_weight * max(assessment.score, 0.01 if not _is_hard_stage1_drop(assessment) else 0.0)
-                if best_tuple is None or rank_val > best_tuple[0]:
-                    best_tuple = (rank_val, idx, assessment)
-
-            assert best_tuple is not None
-            _, best_idx, assessment = best_tuple
-            primary_comment, primary_prof = trusted_comments[best_idx]
-
-            if _is_hard_stage1_drop(assessment):
-                dropped_reasons["below_handwritten_threshold"] += 1
+            # Primary = highest-authority trusted reviewer's most substantive comment (first wins ties)
+            primary, primary_prof, assessment = max(
+                trusted_comments,
+                key=lambda t: t[1].author_weight * max(t[2].score, 0.0 if _is_hard_stage1_drop(t[2]) else 0.01),
+            )
+            if not passes_stage1(assessment):
                 continue
-            if decider_client is None and assessment.score < MIN_HEURISTIC_HANDWRITTEN:
-                dropped_reasons["below_handwritten_threshold"] += 1
-                continue
-
-            file_path = primary_comment.path or thread.path
-            path_owners = owners_for_path(scraped.codeowners_rules, file_path)
-            codeowner_match = primary_prof.login in path_owners
 
             turns: list[ThreadTurn] = []
             for c in thread.comments:
-                clogin = c.author.normalized_login
-                cprof = profiles.get(clogin)
-                is_pr_author = clogin == pr_author_login
-                if not c.body.strip():
+                body = c.body.strip()
+                if not body:
                     continue
+                cprof = profiles.get(c.author.normalized_login)
                 if _is_automated(cprof):
                     # Keep automated reviewer comments only as referent context for human replies
                     if replies_to_bot:
-                        body = c.body.strip()
                         if len(body) > BOT_CONTEXT_MAX_CHARS:
                             body = body[:BOT_CONTEXT_MAX_CHARS] + " ...[truncated]"
                         turns.append(
@@ -528,8 +409,8 @@ def score_repository_reviews(
                             )
                         )
                     continue
-                trusted = bool(cprof and cprof.trusted)
-                is_trusted_rev = trusted and (not is_pr_author or replies_to_bot)
+                is_pr_author = c.author.normalized_login == pr_author_login
+                is_trusted_rev = bool(cprof and cprof.trusted) and (not is_pr_author or replies_to_bot)
                 if not is_trusted_rev and not (is_pr_author and wcfg.include_pr_author_context_replies):
                     continue
                 turns.append(
@@ -539,184 +420,83 @@ def score_repository_reviews(
                         is_trusted_reviewer=is_trusted_rev,
                         trust_tier=cprof.tier if cprof else "untrusted",
                         author_weight=cprof.author_weight if cprof else 0.0,
-                        body=c.body.strip(),
+                        body=body,
                         created_at=c.created_at,
                     )
                 )
 
+            file_path = primary.path or thread.path
             candidates.append(
-                _CandidateUnit(
-                    unit_id=f"pr{pr.number}-thread-{thread.id}",
-                    pr_number=pr.number,
-                    pr_title=pr.title,
-                    pr_url=pr.url,
-                    pr_state=pr.state,
-                    pr_labels=list(pr.labels),
-                    review_tag=pr_review_tag,
-                    kind="review_thread",
-                    primary_author=primary_comment.author.login,
-                    trust_tier=primary_prof.tier,
-                    author_weight=primary_prof.author_weight,
-                    review_state=thread.review_state,
-                    file_path=file_path,
-                    line=primary_comment.line or thread.line,
-                    diff_hunk=primary_comment.diff_hunk,
-                    codeowner_match=codeowner_match,
-                    is_resolved=thread.is_resolved,
+                {
+                    **pr_fields,
+                    "unit_id": f"pr{pr.number}-thread-{thread.id}",
+                    "kind": "review_thread",
+                    "primary_author": primary.author.login,
+                    "trust_tier": primary_prof.tier,
+                    "author_weight": primary_prof.author_weight,
+                    "review_state": thread.review_state,
+                    "file_path": file_path,
+                    "line": primary.line or thread.line,
+                    "diff_hunk": primary.diff_hunk,
+                    "codeowner_match": primary_prof.login in owners_for_path(scraped.codeowners_rules, file_path),
+                    "is_resolved": thread.is_resolved,
                     # "Resolved" is not used: the repo requires resolving every thread pre-merge.
-                    acted_on=pr.state == "MERGED" and thread.is_outdated,
-                    replies_to_bot=replies_to_bot,
-                    is_inline=True,
-                    is_issue_comment=False,
-                    multi_turn=len(turns) >= 2 and any(t.is_pr_author for t in turns),
-                    created_at=primary_comment.created_at,
-                    primary_body=primary_comment.body.strip(),
-                    turns=turns,
-                    heuristic=assessment,
-                    url=primary_comment.url or pr.url,
-                )
+                    "acted_on": pr.state == "MERGED" and thread.is_outdated,
+                    "replies_to_bot": replies_to_bot,
+                    "created_at": primary.created_at,
+                    "primary_body": primary.body.strip(),
+                    "turns": turns,
+                    "handwritten_assessment": assessment,
+                    "url": primary.url or pr.url,
+                }
             )
 
-        # 2. Top-level PR review bodies (e.g. architectural CHANGES_REQUESTED summary)
-        for rev in pr.reviews:
-            if not rev.body.strip():
-                continue
-            total_candidates += 1
-            rlogin = rev.author.normalized_login
-            if rlogin == pr_author_login:
-                dropped_reasons["pr_self_comment"] += 1
-                continue
-            prof = profiles.get(rlogin)
-            if not prof or not prof.trusted:
-                dropped_reasons["untrusted_author"] += 1
-                continue
-
-            fp = _normalize_for_repeat_check(rev.body)
-            assessment = assess_handwritten_feedback(
-                rev.body,
-                wcfg,
-                is_repeated_template=fp in repeated_fps,
-            )
-            if _is_hard_stage1_drop(assessment):
-                dropped_reasons["below_handwritten_threshold"] += 1
-                continue
-            if decider_client is None and assessment.score < MIN_HEURISTIC_HANDWRITTEN:
-                dropped_reasons["below_handwritten_threshold"] += 1
-                continue
-
-            codeowner_match = any(
-                prof.login in owners_for_path(scraped.codeowners_rules, fpath)
-                for fpath in pr.changed_files
-            )
-            candidates.append(
-                _CandidateUnit(
-                    unit_id=f"pr{pr.number}-review-{rev.id}",
-                    pr_number=pr.number,
-                    pr_title=pr.title,
-                    pr_url=pr.url,
-                    pr_state=pr.state,
-                    pr_labels=list(pr.labels),
-                    review_tag=pr_review_tag,
-                    kind="review_body",
-                    primary_author=rev.author.login,
-                    trust_tier=prof.tier,
-                    author_weight=prof.author_weight,
-                    review_state=rev.state,
-                    file_path=None,
-                    line=None,
-                    diff_hunk="",
-                    codeowner_match=codeowner_match,
-                    is_resolved=False,
-                    is_inline=False,
-                    is_issue_comment=False,
-                    multi_turn=False,
-                    created_at=rev.submitted_at,
-                    primary_body=rev.body.strip(),
-                    turns=[
-                        ThreadTurn(
-                            author=rev.author.login,
-                            is_pr_author=False,
-                            is_trusted_reviewer=True,
-                            trust_tier=prof.tier,
-                            author_weight=prof.author_weight,
-                            body=rev.body.strip(),
-                            created_at=rev.submitted_at,
-                        )
-                    ],
-                    heuristic=assessment,
-                    url=rev.url or pr.url,
-                )
-            )
-
+        # 2. Top-level review bodies (e.g. architectural CHANGES_REQUESTED summary), then
         # 3. PR conversation / issue comments (often design discussions)
-        for ic in pr.issue_comments:
-            if not ic.body.strip():
+        top_level = [("review_body", "review", r, r.state, r.submitted_at) for r in pr.reviews] + [
+            ("issue_comment", "comment", c, "COMMENTED", c.created_at) for c in pr.issue_comments
+        ]
+        for kind, id_tag, item, review_state, created_at in top_level:
+            body = item.body.strip()
+            if not body:
                 continue
             total_candidates += 1
-            clogin = ic.author.normalized_login
-            if clogin == pr_author_login:
+            login = item.author.normalized_login
+            if login == pr_author_login:
                 dropped_reasons["pr_self_comment"] += 1
                 continue
-            prof = profiles.get(clogin)
+            prof = profiles.get(login)
             if not prof or not prof.trusted:
                 dropped_reasons["untrusted_author"] += 1
                 continue
-
-            fp = _normalize_for_repeat_check(ic.body)
-            assessment = assess_handwritten_feedback(
-                ic.body,
-                wcfg,
-                is_repeated_template=fp in repeated_fps,
-            )
-            if _is_hard_stage1_drop(assessment):
-                dropped_reasons["below_handwritten_threshold"] += 1
+            assessment = assess(item.body)
+            if not passes_stage1(assessment):
                 continue
-            if decider_client is None and assessment.score < MIN_HEURISTIC_HANDWRITTEN:
-                dropped_reasons["below_handwritten_threshold"] += 1
-                continue
-
-            codeowner_match = any(
-                prof.login in owners_for_path(scraped.codeowners_rules, fpath)
-                for fpath in pr.changed_files
+            turn = ThreadTurn(
+                author=item.author.login,
+                is_pr_author=False,
+                is_trusted_reviewer=True,
+                trust_tier=prof.tier,
+                author_weight=prof.author_weight,
+                body=body,
+                created_at=created_at,
             )
             candidates.append(
-                _CandidateUnit(
-                    unit_id=f"pr{pr.number}-comment-{ic.id}",
-                    pr_number=pr.number,
-                    pr_title=pr.title,
-                    pr_url=pr.url,
-                    pr_state=pr.state,
-                    pr_labels=list(pr.labels),
-                    review_tag=pr_review_tag,
-                    kind="issue_comment",
-                    primary_author=ic.author.login,
-                    trust_tier=prof.tier,
-                    author_weight=prof.author_weight,
-                    review_state="COMMENTED",
-                    file_path=None,
-                    line=None,
-                    diff_hunk="",
-                    codeowner_match=codeowner_match,
-                    is_resolved=False,
-                    is_inline=False,
-                    is_issue_comment=True,
-                    multi_turn=False,
-                    created_at=ic.created_at,
-                    primary_body=ic.body.strip(),
-                    turns=[
-                        ThreadTurn(
-                            author=ic.author.login,
-                            is_pr_author=False,
-                            is_trusted_reviewer=True,
-                            trust_tier=prof.tier,
-                            author_weight=prof.author_weight,
-                            body=ic.body.strip(),
-                            created_at=ic.created_at,
-                        )
-                    ],
-                    heuristic=assessment,
-                    url=ic.url or pr.url,
-                )
+                {
+                    **pr_fields,
+                    "unit_id": f"pr{pr.number}-{id_tag}-{item.id}",
+                    "kind": kind,
+                    "primary_author": item.author.login,
+                    "trust_tier": prof.tier,
+                    "author_weight": prof.author_weight,
+                    "review_state": review_state,
+                    "codeowner_match": owns_changed_file(pr, prof.login),
+                    "created_at": created_at,
+                    "primary_body": body,
+                    "turns": [turn],
+                    "handwritten_assessment": assessment,
+                    "url": item.url or pr.url,
+                }
             )
 
     # Optional Stage-2 batch classification with Strands Decider v2
@@ -724,123 +504,79 @@ def score_repository_reviews(
     if decider_client is not None and candidates:
         states: dict[str, str] = {}
         for cand in candidates:
+            turns = cand["turns"]
             # Feed the full curated thread so Decider sees multi-maintainer resolutions, not just turn 1
-            if len(cand.turns) > 1:
-                thread_body = "\n\n".join(
-                    f"@{t.author} ({_turn_label(t)}): {t.body}"
-                    for t in cand.turns
-                )
+            if len(turns) > 1:
+                body = "\n\n".join(f"@{t.author} ({_turn_label(t)}): {t.body}" for t in turns)
             else:
-                thread_body = cand.primary_body
-            states[cand.unit_id] = format_decider_state(
+                body = cand["primary_body"]
+            states[cand["unit_id"]] = format_decider_state(
                 repo=scraped.repo,
-                pr_number=cand.pr_number,
-                pr_title=cand.pr_title,
-                author=cand.primary_author,
-                trust_tier=cand.trust_tier,
-                review_state=cand.review_state,
-                kind=cand.kind,
-                file_path=cand.file_path,
-                diff_hunk=cand.diff_hunk,
-                body=thread_body,
+                pr_number=cand["pr_number"],
+                pr_title=cand["pr_title"],
+                author=cand["primary_author"],
+                trust_tier=cand["trust_tier"],
+                review_state=cand["review_state"],
+                kind=cand["kind"],
+                file_path=cand.get("file_path"),
+                diff_hunk=cand.get("diff_hunk", ""),
+                body=body,
             )
         decider_results = decider_client.evaluate_batch(states)
 
     scored_units: list[ScoredReviewUnit] = []
     for cand in candidates:
-        decider_res = decider_results.get(cand.unit_id)
-        if decider_res is not None:
-            if not decider_res.keep:
-                dropped_reasons[decider_res.rejection_reason or "decider_rejected"] += 1
-                continue
-            if dcfg.mode == "decider":
-                effective_hw = decider_res.combined_decider_score
-            else:
-                effective_hw = round(
-                    min(1.0, 0.75 * decider_res.combined_decider_score + 0.25 * cand.heuristic.score),
-                    4,
-                )
+        heuristic_score = cand["handwritten_assessment"].score
+        decider_res = decider_results.get(cand["unit_id"])
+        if decider_res is None:
+            effective_hw = heuristic_score
+        elif not decider_res.keep:
+            dropped_reasons[decider_res.rejection_reason or "decider_rejected"] += 1
+            continue
+        elif config.decider.mode == "decider":
+            effective_hw = decider_res.combined_decider_score
         else:
-            effective_hw = cand.heuristic.score
+            effective_hw = round(min(1.0, 0.75 * decider_res.combined_decider_score + 0.25 * heuristic_score), 4)
 
         # Acted-on boost: feed it into the GATED quality score (combined_weight alone never gates)
-        if cand.acted_on and wcfg.acted_on_boost > 1.0:
+        if cand.get("acted_on") and wcfg.acted_on_boost > 1.0:
             effective_hw = round(min(1.0, effective_hw * wcfg.acted_on_boost), 4)
 
-        tier_bar = wcfg.tier_min_quality.get(cand.trust_tier, 0.0)
-        if effective_hw < tier_bar:
-            dropped_reasons[f"below_tier_quality_gate:{cand.trust_tier}"] += 1
+        tier = cand["trust_tier"]
+        if effective_hw < wcfg.tier_min_quality.get(tier, 0.0):
+            dropped_reasons[f"below_tier_quality_gate:{tier}"] += 1
             continue
 
-        combined, factors = _compute_combined_weight(
-            author_weight=cand.author_weight,
-            handwritten_score=effective_hw,
-            review_state=cand.review_state,
-            is_inline=cand.is_inline,
-            is_issue_comment=cand.is_issue_comment,
-            codeowner_match=cand.codeowner_match,
-            multi_turn_discussion=cand.multi_turn,
-            created_at=cand.created_at,
-            now=now,
-            config=wcfg,
-        )
-        if cand.acted_on:
+        combined, factors = _compute_combined_weight(cand, effective_hw, now, wcfg)
+        if cand.get("acted_on"):
             factors["acted_on_boost"] = wcfg.acted_on_boost
         if decider_res is not None:
             factors["decider_score"] = decider_res.combined_decider_score
-            factors["heuristic_score"] = cand.heuristic.score
-
+            factors["heuristic_score"] = heuristic_score
         if combined < wcfg.min_weight:
             dropped_reasons["below_combined_weight"] += 1
             continue
 
         scored_units.append(
             ScoredReviewUnit(
-                unit_id=cand.unit_id,
+                **cand,
                 repo=scraped.repo,
-                pr_number=cand.pr_number,
-                pr_title=cand.pr_title,
-                pr_url=cand.pr_url,
-                pr_state=cand.pr_state,
-                pr_labels=cand.pr_labels,
-                review_tag=cand.review_tag,
-                kind=cand.kind,
-                primary_author=cand.primary_author,
-                trust_tier=cand.trust_tier,
-                author_weight=cand.author_weight,
                 handwritten_score=effective_hw,
                 combined_weight=combined,
-                review_state=cand.review_state,
-                file_path=cand.file_path,
-                line=cand.line,
-                diff_hunk=cand.diff_hunk,
-                codeowner_match=cand.codeowner_match,
-                is_resolved=cand.is_resolved,
-                acted_on=cand.acted_on,
-                replies_to_bot=cand.replies_to_bot,
-                created_at=cand.created_at,
-                primary_body=cand.primary_body,
-                turns=cand.turns,
-                handwritten_assessment=cand.heuristic,
                 decider_assessment=decider_res,
                 weight_factors=factors,
-                url=cand.url,
             )
         )
 
     scored_units.sort(key=lambda u: (u.combined_weight, u.author_weight, u.created_at), reverse=True)
-
     trusted_profiles = sorted(
-        [p for p in profiles.values() if p.trusted],
-        key=lambda p: p.author_weight,
-        reverse=True,
+        (p for p in profiles.values() if p.trusted), key=lambda p: p.author_weight, reverse=True
     )
     excluded_profiles = sorted(
-        [p for p in profiles.values() if not p.trusted],
+        (p for p in profiles.values() if not p.trusted),
         key=lambda p: p.stats.reviews_given + p.stats.commit_count,
         reverse=True,
     )
-
     return ScoringReport(
         repo=scraped.repo,
         generated_at=now,
@@ -852,4 +588,3 @@ def score_repository_reviews(
         excluded_contributors=excluded_profiles,
         scored_units=scored_units,
     )
-

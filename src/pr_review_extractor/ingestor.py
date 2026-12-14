@@ -23,19 +23,13 @@ logger = logging.getLogger(__name__)
 
 METADATA_SAFE_RE = re.compile(r"[^a-zA-Z0-9\s._:/=+@-]")
 UUID_NAMESPACE = uuid.UUID("7f3b5c42-48df-4b64-9a4f-44b57e635a9c")
+TIER_RANK = {"senior": 3, "high_volume": 2, "team": 1}
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
 
 EXT_TO_LANGUAGE: dict[str, str] = {
-    ".py": "python",
-    ".pyi": "python",
-    ".ts": "typescript",
-    ".tsx": "typescript",
-    ".js": "typescript",
-    ".jsx": "typescript",
-    ".mjs": "typescript",
-    ".rs": "rust",
-    ".go": "go",
-    ".java": "java",
-    ".kt": "java",
+    ".py": "python", ".pyi": "python",
+    ".ts": "typescript", ".tsx": "typescript", ".js": "typescript", ".jsx": "typescript", ".mjs": "typescript",
+    ".rs": "rust", ".go": "go", ".java": "java", ".kt": "java",
 }
 
 
@@ -47,12 +41,9 @@ def detect_unit_language(file_path: str | None) -> str:
     for ext, lang in EXT_TO_LANGUAGE.items():
         if low.endswith(ext):
             return lang
-    if "/strands-py/" in f"/{low}" or "/harness-py/" in f"/{low}":
-        return "python"
-    if "/strands-ts/" in f"/{low}" or "/harness-ts/" in f"/{low}":
-        return "typescript"
-    if "/strands-rs/" in f"/{low}" or "/harness-rs/" in f"/{low}":
-        return "rust"
+    for lang, suffix in (("python", "py"), ("typescript", "ts"), ("rust", "rs")):
+        if f"/strands-{suffix}/" in f"/{low}" or f"/harness-{suffix}/" in f"/{low}":
+            return lang
     return "cross-sdk"
 
 
@@ -86,6 +77,10 @@ def _sanitize_metadata_value(value: str, max_len: int = 200) -> str:
     return (cleaned or "unknown")[:max_len]
 
 
+def _turn(role: str, text: str) -> dict[str, Any]:
+    return {"conversational": {"role": role, "content": {"text": text}}}
+
+
 def _format_assistant_context(unit: ScoredReviewUnit) -> str:
     """Format the PR/code context presented as ASSISTANT turn before maintainer feedback."""
     lines = [
@@ -96,10 +91,7 @@ def _format_assistant_context(unit: ScoredReviewUnit) -> str:
         loc = f"{unit.file_path}:{unit.line}" if unit.line else unit.file_path
         lines.append(f"Reviewed File: {loc}")
     if unit.diff_hunk:
-        lines.append("Code Diff Hunk:")
-        lines.append("```diff")
-        lines.append(unit.diff_hunk.strip())
-        lines.append("```")
+        lines += ["Code Diff Hunk:", "```diff", unit.diff_hunk.strip(), "```"]
     lines.append(
         "Please provide your maintainer code review feedback, engineering standards, "
         "and design rationale for this change."
@@ -107,33 +99,17 @@ def _format_assistant_context(unit: ScoredReviewUnit) -> str:
     return "\n".join(lines)
 
 
-def _format_maintainer_feedback(unit: ScoredReviewUnit) -> str:
-    """Format trusted maintainer hand-written review feedback as USER turn with weight & date annotations."""
-    category_tag = (
-        f" DECIDER_CATEGORY={unit.decider_assessment.knowledge_category}"
-        if unit.decider_assessment is not None
-        else ""
+def _review_header(unit: ScoredReviewUnit, author: str, trust_tier: str, author_weight: float, tail: str) -> str:
+    """REVIEW_METADATA header on trusted-reviewer turns; `tail` is appended before the closing bracket."""
+    return (
+        f"[REVIEW_METADATA REPO={unit.repo} PR=#{unit.pr_number} "
+        f"PR_DATE={unit.created_at.strftime('%Y-%m-%d')} REVIEW_TAG={unit.review_tag} "
+        f"DETECTED_LANGUAGES={detect_unit_language(unit.file_path)} "
+        f"AUTHOR=@{author} TRUST_TIER={trust_tier} AUTHOR_WEIGHT={author_weight:.2f} "
+        f"HANDWRITTEN_SCORE={unit.handwritten_score:.2f} COMBINED_WEIGHT={unit.combined_weight:.2f} "
+        f"REVIEW_STATE={unit.review_state} KIND={unit.kind} "
+        f"CODEOWNER_MATCH={str(unit.codeowner_match).lower()} ACTED_ON={str(unit.acted_on).lower()}{tail}]"
     )
-    pr_date = unit.created_at.strftime("%Y-%m-%d")
-    detected_lang = detect_unit_language(unit.file_path)
-    header = (
-        f"[REVIEW_METADATA "
-        f"REPO={unit.repo} "
-        f"PR=#{unit.pr_number} "
-        f"PR_DATE={pr_date} "
-        f"REVIEW_TAG={unit.review_tag} "
-        f"DETECTED_LANGUAGES={detected_lang} "
-        f"AUTHOR=@{unit.primary_author} "
-        f"TRUST_TIER={unit.trust_tier} "
-        f"AUTHOR_WEIGHT={unit.author_weight:.2f} "
-        f"HANDWRITTEN_SCORE={unit.handwritten_score:.2f} "
-        f"COMBINED_WEIGHT={unit.combined_weight:.2f} "
-        f"REVIEW_STATE={unit.review_state} "
-        f"KIND={unit.kind} "
-        f"CODEOWNER_MATCH={str(unit.codeowner_match).lower()} "
-        f"ACTED_ON={str(unit.acted_on).lower()}{category_tag}]"
-    )
-    return f"{header}\n{unit.primary_body}"
 
 
 def _build_turns_for_unit(unit: ScoredReviewUnit) -> list[dict[str, Any]]:
@@ -144,108 +120,78 @@ def _build_turns_for_unit(unit: ScoredReviewUnit) -> list[dict[str, Any]]:
       - USER: Trusted maintainer hand-written review feedback (so UserPreferenceOverride
         and SemanticOverride extract maintainer preferences & authoritative standards natively)
     """
-    turns: list[dict[str, Any]] = [
-        {
-            "conversational": {
-                "role": "ASSISTANT",
-                "content": {"text": _format_assistant_context(unit)},
-            }
-        }
-    ]
+    turns = [_turn("ASSISTANT", _format_assistant_context(unit))]
 
     if len(unit.turns) <= 1:
-        turns.append(
-            {
-                "conversational": {
-                    "role": "USER",
-                    "content": {"text": _format_maintainer_feedback(unit)},
-                }
-            }
-        )
+        assessment = unit.decider_assessment
+        tail = f" DECIDER_CATEGORY={assessment.knowledge_category}" if assessment is not None else ""
+        header = _review_header(unit, unit.primary_author, unit.trust_tier, unit.author_weight, tail)
+        turns.append(_turn("USER", f"{header}\n{unit.primary_body}"))
         return turns
 
     # Multi-turn thread: preserve chronological flow with clear authority & date headers on reviewer turns
-    pr_date = unit.created_at.strftime("%Y-%m-%d")
-    detected_lang = detect_unit_language(unit.file_path)
+    bot_tail = f" REPLYING_TO_AUTOMATED_REVIEWER={str(unit.replies_to_bot).lower()}"
     for idx, turn in enumerate(unit.turns):
         if turn.is_automated_reviewer:
             # Referent context only: extraction must never derive a rule from this turn alone
-            turns.append(
-                {
-                    "conversational": {
-                        "role": "OTHER",
-                        "content": {
-                            "text": (
-                                f"[AUTOMATED_REVIEWER_COMMENT AUTHOR=@{turn.author} PR=#{unit.pr_number} "
-                                "CONTEXT_ONLY=true]\n" + turn.body
-                            )
-                        },
-                    }
-                }
-            )
-            continue
-        if turn.is_trusted_reviewer:
-            header = (
-                f"[REVIEW_METADATA "
-                f"REPO={unit.repo} "
-                f"PR=#{unit.pr_number} "
-                f"PR_DATE={pr_date} "
-                f"REVIEW_TAG={unit.review_tag} "
-                f"DETECTED_LANGUAGES={detected_lang} "
-                f"AUTHOR=@{turn.author} "
-                f"TRUST_TIER={turn.trust_tier} "
-                f"AUTHOR_WEIGHT={turn.author_weight:.2f} "
-                f"HANDWRITTEN_SCORE={unit.handwritten_score:.2f} "
-                f"COMBINED_WEIGHT={unit.combined_weight:.2f} "
-                f"REVIEW_STATE={unit.review_state} "
-                f"KIND={unit.kind} "
-                f"CODEOWNER_MATCH={str(unit.codeowner_match).lower()} "
-                f"ACTED_ON={str(unit.acted_on).lower()} "
-                f"REPLYING_TO_AUTOMATED_REVIEWER={str(unit.replies_to_bot).lower()}]"
-            )
-            turns.append(
-                {
-                    "conversational": {
-                        "role": "USER",
-                        "content": {"text": f"{header}\n{turn.body}"},
-                    }
-                }
-            )
+            prefix = f"[AUTOMATED_REVIEWER_COMMENT AUTHOR=@{turn.author} PR=#{unit.pr_number} CONTEXT_ONLY=true]"
+            turns.append(_turn("OTHER", f"{prefix}\n{turn.body}"))
+        elif turn.is_trusted_reviewer:
+            header = _review_header(unit, turn.author, turn.trust_tier, turn.author_weight, bot_tail)
+            turns.append(_turn("USER", f"{header}\n{turn.body}"))
         else:
-            # PR author context reply
+            # PR author reply; avoid a second ASSISTANT right after the context turn if it opens the thread
             prefix = f"[PR_AUTHOR_REPLY AUTHOR=@{turn.author} PR=#{unit.pr_number}]"
-            # Avoid starting with a second ASSISTANT immediately if the first comment was PR author
-            role = "ASSISTANT" if idx > 0 else "OTHER"
-            turns.append(
-                {
-                    "conversational": {
-                        "role": role,
-                        "content": {"text": f"{prefix}\n{turn.body}"},
-                    }
-                }
-            )
+            turns.append(_turn("ASSISTANT" if idx > 0 else "OTHER", f"{prefix}\n{turn.body}"))
     return turns
 
 
 def _payload_char_len(payload: list[dict[str, Any]]) -> int:
-    total = 0
-    for item in payload:
-        conv = item.get("conversational") or {}
-        content = conv.get("content") or {}
-        total += len(str(content.get("text") or ""))
-    return total
+    return sum(
+        len(str(((item.get("conversational") or {}).get("content") or {}).get("text") or "")) for item in payload
+    )
 
 
-def prepare_memory_events(
-    report: ScoringReport,
-    config: ExtractorConfig,
-) -> list[PreparedMemoryEvent]:
+def _make_event(
+    config: ExtractorConfig, pr_num: int, module: str | None, part: int,
+    units: list[ScoredReviewUnit], turns: list[dict[str, Any]],
+) -> PreparedMemoryEvent:
+    top_unit = max(units, key=lambda u: (u.combined_weight, u.author_weight))
+    max_w = max(u.combined_weight for u in units)
+    avg_w = round(sum(u.combined_weight for u in units) / len(units), 4)
+    event_ts = max(u.created_at for u in units)
+    if event_ts.tzinfo is None:
+        event_ts = event_ts.replace(tzinfo=UTC)
+    session_id = f"pr-{pr_num}" + (f"-{module}" if module else "") + (f"-part-{part}" if part > 1 else "")
+    review_tag = next((u.review_tag for u in units if u.review_tag and u.review_tag != "standard"), "standard")
+    metadata: dict[str, dict[str, str]] = {
+        "repo": {"stringValue": _sanitize_metadata_value(config.repo)},
+        "review_tag": {"stringValue": _sanitize_metadata_value(review_tag)},
+        "pr_number": {"stringValue": str(pr_num)},
+        "top_author": {"stringValue": _sanitize_metadata_value(top_unit.primary_author)},
+        "top_trust_tier": {"stringValue": top_unit.trust_tier},
+        "max_combined_weight": {"stringValue": f"{max_w:.4f}"},
+        "avg_combined_weight": {"stringValue": f"{avg_w:.4f}"},
+    }
+    if module:
+        metadata["module"] = {"stringValue": _sanitize_metadata_value(module)}
+    return PreparedMemoryEvent(
+        pr_number=pr_num,
+        pr_title=top_unit.pr_title,
+        actor_id=config.resolved_actor_id(),
+        session_id=session_id,
+        event_timestamp=event_ts,
+        max_combined_weight=max_w,
+        avg_combined_weight=avg_w,
+        unit_ids=[u.unit_id for u in units],
+        payload=turns,
+        metadata=metadata,
+    )
+
+
+def prepare_memory_events(report: ScoringReport, config: ExtractorConfig) -> list[PreparedMemoryEvent]:
     """Group scored review units by PR into weighted, size-bounded AgentCore Memory events."""
-    actor_id = config.resolved_actor_id()
     icfg = config.ingestion
-
-    roots = config.memory.module_path_roots
-
     by_pr: dict[int, list[ScoredReviewUnit]] = defaultdict(list)
     for unit in report.scored_units:
         by_pr[unit.pr_number].append(unit)
@@ -256,117 +202,61 @@ def prepare_memory_events(
     for pr_num, units in by_pr.items():
         ranked = sorted(units, key=lambda u: (u.combined_weight, u.author_weight), reverse=True)
         capped = ranked[: icfg.max_units_per_pr]
-        max_w = capped[0].combined_weight
         avg_w = sum(u.combined_weight for u in capped) / len(capped)
-        pr_groups.append((max_w, avg_w, pr_num, sorted(capped, key=lambda u: u.created_at)))
-
+        pr_groups.append((capped[0].combined_weight, avg_w, pr_num, sorted(capped, key=lambda u: u.created_at)))
     pr_groups.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
     if icfg.max_prs_to_ingest is not None:
         pr_groups = pr_groups[: icfg.max_prs_to_ingest]
 
-    # Split each PR by deterministic module: STRICTLY_CONSISTENT keys are per-event, and
-    # AgentCore partitions extraction + consolidation by their values.
-    module_groups: list[tuple[int, str | None, list[ScoredReviewUnit]]] = []
-    for _, _, pr_num, units in pr_groups:
-        by_module: dict[str | None, list[ScoredReviewUnit]] = defaultdict(list)
-        for unit in units:
-            by_module[module_for_path(unit.file_path, roots)].append(unit)
-        for module, m_units in by_module.items():
-            module_groups.append((pr_num, module, m_units))
-
     events: list[PreparedMemoryEvent] = []
-    for pr_num, module, units in module_groups:
-        # Chunk turns into one or more events if a PR exceeds max_event_chars
-        chunk_turns: list[dict[str, Any]] = []
-        chunk_units: list[ScoredReviewUnit] = []
-        part = 1
-
-        def flush_chunk(
-            c_units: list[ScoredReviewUnit],
-            c_turns: list[dict[str, Any]],
-            p_idx: int,
-            current_pr_num: int = pr_num,
-            current_module: str | None = module,
-        ) -> None:
-            if not c_units or not c_turns:
-                return
-            top_unit = max(c_units, key=lambda u: (u.combined_weight, u.author_weight))
-            max_w = max(u.combined_weight for u in c_units)
-            avg_w = round(sum(u.combined_weight for u in c_units) / len(c_units), 4)
-            event_ts = max(u.created_at for u in c_units)
-            if event_ts.tzinfo is None:
-                event_ts = event_ts.replace(tzinfo=UTC)
-            session_id = f"pr-{current_pr_num}"
-            if current_module:
-                session_id += f"-{current_module}"
-            if p_idx > 1:
-                session_id += f"-part-{p_idx}"
-            review_tag = next(
-                (u.review_tag for u in c_units if u.review_tag and u.review_tag != "standard"),
-                "standard",
-            )
-            metadata: dict[str, dict[str, str]] = {
-                "repo": {"stringValue": _sanitize_metadata_value(config.repo)},
-                "review_tag": {"stringValue": _sanitize_metadata_value(review_tag)},
-                "pr_number": {"stringValue": str(current_pr_num)},
-                "top_author": {"stringValue": _sanitize_metadata_value(top_unit.primary_author)},
-                "top_trust_tier": {"stringValue": top_unit.trust_tier},
-                "max_combined_weight": {"stringValue": f"{max_w:.4f}"},
-                "avg_combined_weight": {"stringValue": f"{avg_w:.4f}"},
-            }
-            if current_module:
-                metadata["module"] = {"stringValue": _sanitize_metadata_value(current_module)}
-            events.append(
-                PreparedMemoryEvent(
-                    pr_number=current_pr_num,
-                    pr_title=top_unit.pr_title,
-                    actor_id=actor_id,
-                    session_id=session_id,
-                    event_timestamp=event_ts,
-                    max_combined_weight=max_w,
-                    avg_combined_weight=avg_w,
-                    unit_ids=[u.unit_id for u in c_units],
-                    payload=c_turns,
-                    metadata=metadata,
-                )
-            )
-
-        for unit in units:
-            unit_turns = _build_turns_for_unit(unit)
-            unit_chars = _payload_char_len(unit_turns)
-            if chunk_turns and (_payload_char_len(chunk_turns) + unit_chars > icfg.max_event_chars):
-                flush_chunk(chunk_units, chunk_turns, part)
-                part += 1
-                chunk_turns = []
-                chunk_units = []
-            chunk_turns.extend(unit_turns)
-            chunk_units.append(unit)
-
-        flush_chunk(chunk_units, chunk_turns, part)
+    for _, _, pr_num, pr_units in pr_groups:
+        # Split each PR by deterministic module: STRICTLY_CONSISTENT keys are per-event, and
+        # AgentCore partitions extraction + consolidation by their values.
+        by_module: dict[str | None, list[ScoredReviewUnit]] = defaultdict(list)
+        for unit in pr_units:
+            by_module[module_for_path(unit.file_path, config.memory.module_path_roots)].append(unit)
+        for module, units in by_module.items():
+            # Chunk turns into one or more events if a PR exceeds max_event_chars
+            chunk_turns: list[dict[str, Any]] = []
+            chunk_units: list[ScoredReviewUnit] = []
+            part = 1
+            for unit in units:
+                unit_turns = _build_turns_for_unit(unit)
+                if chunk_turns and _payload_char_len(chunk_turns) + _payload_char_len(unit_turns) > icfg.max_event_chars:
+                    events.append(_make_event(config, pr_num, module, part, chunk_units, chunk_turns))
+                    part += 1
+                    chunk_turns, chunk_units = [], []
+                chunk_turns.extend(unit_turns)
+                chunk_units.append(unit)
+            if chunk_units and chunk_turns:
+                events.append(_make_event(config, pr_num, module, part, chunk_units, chunk_turns))
 
     events.sort(key=lambda e: (e.event_timestamp, e.pr_number, e.session_id))
     return events
+
+
+# (metadata key, operator) for each optional filter argument, in the order filters are emitted
+_FILTER_SPECS: tuple[tuple[str, str], ...] = (
+    ("trust_tier", "EQUALS_TO"),
+    ("enforcement", "EQUALS_TO"),
+    ("review_area", "CONTAINS"),
+    ("sdk_language", "CONTAINS"),
+    ("review_tag", "EQUALS_TO"),
+)
 
 
 class AgentCoreReviewIngestor:
     """Data-plane ingestor and query client for Bedrock AgentCore Memory."""
 
     def __init__(
-        self,
-        config: ExtractorConfig,
-        memory_id: str,
-        data_client: Any | None = None,
-        token_salt: str = "",
+        self, config: ExtractorConfig, memory_id: str, data_client: Any | None = None, token_salt: str = ""
     ) -> None:
         self.config = config
         self.memory_id = memory_id
         # A fresh salt gives every event a new clientToken, so a re-ingest into the same memory is not
         # deduplicated against the previous run's events.
         self.token_salt = token_salt
-        self._client = data_client or boto3.client(
-            "bedrock-agentcore",
-            region_name=config.memory.region,
-        )
+        self._client = data_client or boto3.client("bedrock-agentcore", region_name=config.memory.region)
 
     def _idempotency_token(self, event: PreparedMemoryEvent) -> str:
         key = f"{self.memory_id}|{event.actor_id}|{event.session_id}|{','.join(event.unit_ids)}"
@@ -385,51 +275,34 @@ class AgentCoreReviewIngestor:
             "clientToken": self._idempotency_token(event),
         }
 
-    def ingest_events(
-        self,
-        events: list[PreparedMemoryEvent],
-        *,
-        dry_run: bool = False,
-    ) -> list[dict[str, Any]]:
+    def ingest_events(self, events: list[PreparedMemoryEvent], *, dry_run: bool = False) -> list[dict[str, Any]]:
         """Send prepared historical PR review events to AgentCore Memory."""
         results: list[dict[str, Any]] = []
         delay = self.config.ingestion.rate_limit_delay_seconds
-
+        wave = self.config.ingestion.wave_size
         for idx, event in enumerate(events):
-            kwargs = self.build_create_event_kwargs(event)
+            # Dry runs report actor_id where real runs report the created event_id
             if dry_run:
-                results.append(
-                    {
-                        "dry_run": True,
-                        "pr_number": event.pr_number,
-                        "session_id": event.session_id,
-                        "actor_id": event.actor_id,
-                        "units": len(event.unit_ids),
-                        "max_combined_weight": event.max_combined_weight,
-                    }
-                )
-                continue
-
-            resp = self._client.create_event(**kwargs)
-            ev = resp.get("event") or {}
+                extra = {"actor_id": event.actor_id}
+            else:
+                resp = self._client.create_event(**self.build_create_event_kwargs(event))
+                extra = {"event_id": (resp.get("event") or {}).get("eventId")}
             results.append(
-                {
-                    "dry_run": False,
-                    "pr_number": event.pr_number,
-                    "session_id": event.session_id,
-                    "event_id": ev.get("eventId"),
-                    "units": len(event.unit_ids),
-                    "max_combined_weight": event.max_combined_weight,
-                }
+                {"dry_run": dry_run, "pr_number": event.pr_number, "session_id": event.session_id, **extra,
+                 "units": len(event.unit_ids), "max_combined_weight": event.max_combined_weight}
             )
-            if delay > 0 and idx + 1 < len(events):
+            if dry_run:
+                continue
+            sent, more = idx + 1, idx + 1 < len(events)
+            if delay > 0 and more:
                 time.sleep(delay)
-            wave = self.config.ingestion.wave_size
-            if wave and (idx + 1) % wave == 0 and idx + 1 < len(events):
-                logger.info("wave %d sent (%d/%d events); waiting for extraction", (idx + 1) // wave, idx + 1, len(events))
+            if wave and sent % wave == 0 and more:
+                logger.info("wave %d sent (%d/%d events); waiting for extraction", sent // wave, sent, len(events))
                 self.wait_for_extraction()
-
         return results
+
+    def _list_records(self, strategy: str) -> list[dict[str, Any]]:
+        return _list_all_records(self._client, self.memory_id, self._resolve_namespace(strategy))
 
     def purge_own_data(self) -> dict[str, int]:
         """Delete this repo's records and events from the memory, leaving the memory itself in place.
@@ -439,40 +312,22 @@ class AgentCoreReviewIngestor:
         """
         counts = {"records": 0, "events": 0}
         for strategy in ("standards", "preferences"):
-            namespace = self._resolve_namespace(strategy)
-            ids = [r["memoryRecordId"] for r in _list_all_records(self._client, self.memory_id, namespace)]
-            for start in range(0, len(ids), 100):
-                self._client.batch_delete_memory_records(
-                    memoryId=self.memory_id,
-                    records=[{"memoryRecordId": i} for i in ids[start : start + 100]],
-                )
+            ids = [{"memoryRecordId": r["memoryRecordId"]} for r in self._list_records(strategy)]
+            _batch_delete(self._client, self.memory_id, ids)
             counts["records"] += len(ids)
-        actor_id = self.config.resolved_actor_id()
-        for session_id in _paginate(
-            self._client.list_sessions, "sessionSummaries", memoryId=self.memory_id, actorId=actor_id
-        ):
-            sid = session_id["sessionId"]
-            for ev in _paginate(
-                self._client.list_events,
-                "events",
-                memoryId=self.memory_id,
-                actorId=actor_id,
-                sessionId=sid,
-                includePayloads=False,
-            ):
-                self._client.delete_event(
-                    memoryId=self.memory_id, actorId=actor_id, sessionId=sid, eventId=ev["eventId"]
-                )
+        scope = {"memoryId": self.memory_id, "actorId": self.config.resolved_actor_id()}
+        for session in _paginate(self._client.list_sessions, "sessionSummaries", **scope):
+            sid = session["sessionId"]
+            for ev in _paginate(self._client.list_events, "events", **scope, sessionId=sid, includePayloads=False):
+                self._client.delete_event(**scope, sessionId=sid, eventId=ev["eventId"])
                 counts["events"] += 1
         return counts
 
     def _record_snapshot(self) -> frozenset[str]:
         """IDs of all records in both namespaces. A merge replaces a record with a new ID, so IDs (not counts)."""
-        ids: set[str] = set()
-        for strategy in ("standards", "preferences"):
-            for rec in _list_all_records(self._client, self.memory_id, self._resolve_namespace(strategy)):
-                ids.add(str(rec.get("memoryRecordId")))
-        return frozenset(ids)
+        return frozenset(
+            str(rec.get("memoryRecordId")) for s in ("standards", "preferences") for rec in self._list_records(s)
+        )
 
     def wait_for_extraction(self, *, sleep: Any = time.sleep, clock: Any = time.monotonic) -> bool:
         """Block until extraction/consolidation settles: min wait, then N unchanged snapshots. False on timeout."""
@@ -492,182 +347,77 @@ class AgentCoreReviewIngestor:
         return False
 
     def _build_metadata_filters(
-        self,
-        *,
-        trust_tier: str | None = None,
-        enforcement: str | None = None,
-        review_area: str | None = None,
-        sdk_language: str | None = None,
-        review_tag: str | None = None,
-        module: str | None = None,
-        general_only: bool = False,
+        self, *, module: str | None = None, general_only: bool = False, **values: str | None
     ) -> list[dict[str, Any]]:
         if module is not None and general_only:
             raise ValueError("Pass either `module` (module-scoped rules) or `general_only`, not both.")
-        filters: list[dict[str, Any]] = []
-        if module is not None:
-            filters.append(
-                {
-                    "left": {"metadataKey": "module"},
-                    "operator": "EQUALS_TO",
-                    "right": {"metadataValue": {"stringValue": module}},
-                }
-            )
+        specs = [("module", "EQUALS_TO", module)] + [(k, op, values.get(k)) for k, op in _FILTER_SPECS]
+        filters: list[dict[str, Any]] = [
+            {"left": {"metadataKey": key}, "operator": op, "right": {"metadataValue": {"stringValue": value}}}
+            for key, op, value in specs
+            if value is not None
+        ]
         if general_only:
             # Records from units with no file (review bodies / PR comments) carry no module
-            filters.append({"left": {"metadataKey": "module"}, "operator": "NOT_EXISTS"})
-        if trust_tier is not None:
-            filters.append(
-                {
-                    "left": {"metadataKey": "trust_tier"},
-                    "operator": "EQUALS_TO",
-                    "right": {"metadataValue": {"stringValue": trust_tier}},
-                }
-            )
-        if enforcement is not None:
-            filters.append(
-                {
-                    "left": {"metadataKey": "enforcement"},
-                    "operator": "EQUALS_TO",
-                    "right": {"metadataValue": {"stringValue": enforcement}},
-                }
-            )
-        if review_area is not None:
-            filters.append(
-                {
-                    "left": {"metadataKey": "review_area"},
-                    "operator": "CONTAINS",
-                    "right": {"metadataValue": {"stringValue": review_area}},
-                }
-            )
-        if sdk_language is not None:
-            filters.append(
-                {
-                    "left": {"metadataKey": "sdk_language"},
-                    "operator": "CONTAINS",
-                    "right": {"metadataValue": {"stringValue": sdk_language}},
-                }
-            )
-        if review_tag is not None:
-            filters.append(
-                {
-                    "left": {"metadataKey": "review_tag"},
-                    "operator": "EQUALS_TO",
-                    "right": {"metadataValue": {"stringValue": review_tag}},
-                }
-            )
+            filters.insert(0, {"left": {"metadataKey": "module"}, "operator": "NOT_EXISTS"})
         return filters
 
     def _resolve_namespace(self, strategy: str) -> str:
-        actor_id = self.config.resolved_actor_id()
-        prefix = self.config.memory.namespace_prefix.rstrip("/")
-        namespace_map = {
-            "standards": f"{prefix}/{actor_id}/standards/",
-            "preferences": f"{prefix}/{actor_id}/preferences/",
-            "reflections": f"{prefix}/{actor_id}/reflections/",
-            "all": f"{prefix}/{actor_id}/",
-        }
-        return namespace_map.get(strategy, f"{prefix}/{actor_id}/")
+        base = f"{self.config.memory.namespace_prefix.rstrip('/')}/{self.config.resolved_actor_id()}/"
+        return base + {"standards": "standards/", "preferences": "preferences/"}.get(strategy, "")
 
     @staticmethod
     def _record_sort_key(rec: dict[str, Any]) -> tuple[int, str]:
         """Rank by trust tier, then newest source timestamp (weights are not stored on records)."""
-        meta = rec.get("metadata") or {}
-        tier = str((meta.get("trust_tier") or {}).get("stringValue") or "")
-        tier_rank = {"senior": 3, "high_volume": 2, "team": 1}.get(tier, 0)
-        return (tier_rank, str(rec.get("timestamp") or ""))
+        return (TIER_RANK.get(_meta_str(rec, "trust_tier"), 0), str(rec.get("timestamp") or ""))
 
     def list_review_playbook(
-        self,
-        *,
-        strategy: str = "all",
-        trust_tier: str | None = None,
-        enforcement: str | None = None,
-        review_area: str | None = None,
-        sdk_language: str | None = None,
-        review_tag: str | None = None,
-        module: str | None = None,
-        general_only: bool = False,
-        max_records: int = 100,
-        scan_limit: int = 500,
+        self, *, strategy: str = "all", trust_tier: str | None = None, enforcement: str | None = None,
+        review_area: str | None = None, sdk_language: str | None = None, review_tag: str | None = None,
+        module: str | None = None, general_only: bool = False, max_records: int = 100, scan_limit: int = 500,
     ) -> list[dict[str, Any]]:
         """List records ranked by trust tier then recency (e.g. `general_only` to draft REVIEW_GUIDELINES.md)."""
-        namespace = self._resolve_namespace(strategy)
         filters = self._build_metadata_filters(
-            trust_tier=trust_tier,
-            enforcement=enforcement,
-            review_area=review_area,
-            sdk_language=sdk_language,
-            review_tag=review_tag,
-            module=module,
-            general_only=general_only,
+            trust_tier=trust_tier, enforcement=enforcement, review_area=review_area, sdk_language=sdk_language,
+            review_tag=review_tag, module=module, general_only=general_only,
         )
+        ns_key = "namespacePath" if strategy == "all" else "namespace"
+        base: dict[str, Any] = {"memoryId": self.memory_id, ns_key: self._resolve_namespace(strategy)}
+        if filters:
+            base["metadataFilters"] = filters
         records: list[dict[str, Any]] = []
         next_token: str | None = None
         cap = max(max_records, scan_limit)
-
         while len(records) < cap:
-            ns_key = "namespacePath" if strategy == "all" else "namespace"
-            kwargs: dict[str, Any] = {
-                "memoryId": self.memory_id,
-                ns_key: namespace,
-                "maxResults": min(50, cap - len(records)),
-            }
-            if filters:
-                kwargs["metadataFilters"] = filters
-            if next_token:
-                kwargs["nextToken"] = next_token
-
-            resp = self._client.list_memory_records(**kwargs)
+            resp = self._client.list_memory_records(
+                **base, maxResults=min(50, cap - len(records)), **({"nextToken": next_token} if next_token else {})
+            )
             batch = list(resp.get("memoryRecordSummaries") or [])
             records.extend(batch)
             next_token = resp.get("nextToken")
             if not next_token or not batch:
                 break
-
         # Sort highest-conviction records first before slicing to max_records
         records.sort(key=self._record_sort_key, reverse=True)
         return records[:max_records]
 
     def query_review_knowledge(
-        self,
-        query: str,
-        *,
-        strategy: str = "standards",
-        trust_tier: str | None = None,
-        enforcement: str | None = None,
-        review_area: str | None = None,
-        sdk_language: str | None = None,
-        review_tag: str | None = None,
-        module: str | None = None,
-        general_only: bool = False,
-        top_k: int = 10,
-        min_score: float | None = None,
+        self, query: str, *, strategy: str = "standards", trust_tier: str | None = None,
+        enforcement: str | None = None, review_area: str | None = None, sdk_language: str | None = None,
+        review_tag: str | None = None, module: str | None = None, general_only: bool = False,
+        top_k: int = 10, min_score: float | None = None,
     ) -> list[dict[str, Any]]:
         """Retrieve relevant PR review memories with tier/enforcement/language/module filters."""
-        namespace = self._resolve_namespace(strategy)
         filters = self._build_metadata_filters(
-            trust_tier=trust_tier,
-            enforcement=enforcement,
-            review_area=review_area,
-            sdk_language=sdk_language,
-            review_tag=review_tag,
-            module=module,
-            general_only=general_only,
+            trust_tier=trust_tier, enforcement=enforcement, review_area=review_area, sdk_language=sdk_language,
+            review_tag=review_tag, module=module, general_only=general_only,
         )
-
-        search_criteria: dict[str, Any] = {
-            "searchQuery": query,
-            "topK": top_k,
-        }
+        search_criteria: dict[str, Any] = {"searchQuery": query, "topK": top_k}
         if filters:
             search_criteria["metadataFilters"] = filters
-
         ns_key = "namespacePath" if strategy == "all" else "namespace"
         resp = self._client.retrieve_memory_records(
-            memoryId=self.memory_id,
-            searchCriteria=search_criteria,
-            **{ns_key: namespace},
+            memoryId=self.memory_id, searchCriteria=search_criteria, **{ns_key: self._resolve_namespace(strategy)}
         )
         summaries = list(resp.get("memoryRecordSummaries") or [])
         if min_score is not None:
@@ -675,24 +425,15 @@ class AgentCoreReviewIngestor:
         return summaries
 
 
-TIER_RANK = {"senior": 3, "high_volume": 2, "team": 1}
-_TOKEN_RE = re.compile(r"[a-z0-9_]+")
-
-
-def _record_tokens(rec: dict[str, Any]) -> frozenset[str]:
-    text = str((rec.get("content") or {}).get("text") or "").lower()
-    return frozenset(_TOKEN_RE.findall(text))
+def _record_text(rec: dict[str, Any]) -> str:
+    return str((rec.get("content") or {}).get("text") or "")
 
 
 def _meta_str(rec: dict[str, Any], key: str) -> str:
     return str(((rec.get("metadata") or {}).get(key) or {}).get("stringValue") or "")
 
 
-def find_duplicate_clusters(
-    records: list[dict[str, Any]],
-    *,
-    threshold: float = 0.90,
-) -> list[dict[str, Any]]:
+def find_duplicate_clusters(records: list[dict[str, Any]], *, threshold: float = 0.90) -> list[dict[str, Any]]:
     """Cluster exact/near-duplicate records (token Jaccard >= threshold) and pick one keeper each.
 
     Only compares records within the same STRICTLY_CONSISTENT partition (module, review_tag),
@@ -704,7 +445,7 @@ def find_duplicate_clusters(
     for idx, rec in enumerate(records):
         partitions[(_meta_str(rec, "module"), _meta_str(rec, "review_tag"))].append(idx)
 
-    tokens = [_record_tokens(r) for r in records]
+    tokens = [frozenset(_TOKEN_RE.findall(_record_text(r).lower())) for r in records]
     parent = list(range(len(records)))
 
     def find(i: int) -> int:
@@ -729,20 +470,13 @@ def find_duplicate_clusters(
 
     def keeper_key(i: int) -> tuple[int, str, int]:
         rec = records[i]
-        text = str((rec.get("content") or {}).get("text") or "")
-        return (TIER_RANK.get(_meta_str(rec, "trust_tier"), 0), str(rec.get("timestamp") or ""), len(text))
+        return (TIER_RANK.get(_meta_str(rec, "trust_tier"), 0), str(rec.get("timestamp") or ""), len(_record_text(rec)))
 
     clusters: list[dict[str, Any]] = []
     for members in groups.values():
-        if len(members) < 2:
-            continue
-        keep = max(members, key=keeper_key)
-        clusters.append(
-            {
-                "keep": records[keep],
-                "delete": [records[i] for i in members if i != keep],
-            }
-        )
+        if len(members) >= 2:
+            keep = max(members, key=keeper_key)
+            clusters.append({"keep": records[keep], "delete": [records[i] for i in members if i != keep]})
     return clusters
 
 
@@ -758,42 +492,25 @@ def _paginate(fn: Any, key: str, **kwargs: Any) -> list[dict[str, Any]]:
 
 
 def _list_all_records(client: Any, memory_id: str, namespace: str) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    token: str | None = None
-    while True:
-        kwargs: dict[str, Any] = {"memoryId": memory_id, "namespace": namespace, "maxResults": 100}
-        if token:
-            kwargs["nextToken"] = token
-        resp = client.list_memory_records(**kwargs)
-        records.extend(resp.get("memoryRecordSummaries") or [])
-        token = resp.get("nextToken")
-        if not token:
-            return records
+    return _paginate(client.list_memory_records, "memoryRecordSummaries", memoryId=memory_id, namespace=namespace)
+
+
+def _batch_delete(client: Any, memory_id: str, records: list[dict[str, Any]]) -> None:
+    for start in range(0, len(records), 100):
+        client.batch_delete_memory_records(memoryId=memory_id, records=records[start : start + 100])
 
 
 def dedup_memory_records(
-    ingestor: AgentCoreReviewIngestor,
-    *,
-    strategies: tuple[str, ...] = ("standards", "preferences"),
-    threshold: float = 0.90,
-    apply: bool = False,
+    ingestor: AgentCoreReviewIngestor, *, strategies: tuple[str, ...] = ("standards", "preferences"),
+    threshold: float = 0.90, apply: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Post-ingest dedup sweep: find near-duplicate clusters per namespace; delete extras if `apply`."""
     report: dict[str, list[dict[str, Any]]] = {}
     for strategy in strategies:
         namespace = ingestor._resolve_namespace(strategy)
-        records = _list_all_records(ingestor._client, ingestor.memory_id, namespace)
-        clusters = find_duplicate_clusters(records, threshold=threshold)
+        clusters = find_duplicate_clusters(ingestor._list_records(strategy), threshold=threshold)
         report[strategy] = clusters
         if apply:
-            doomed = [
-                {"memoryRecordId": r["memoryRecordId"], "namespace": namespace}
-                for c in clusters
-                for r in c["delete"]
-            ]
-            for start in range(0, len(doomed), 100):
-                ingestor._client.batch_delete_memory_records(
-                    memoryId=ingestor.memory_id,
-                    records=doomed[start : start + 100],
-                )
+            doomed = [{"memoryRecordId": r["memoryRecordId"], "namespace": namespace} for c in clusters for r in c["delete"]]
+            _batch_delete(ingestor._client, ingestor.memory_id, doomed)
     return report

@@ -8,35 +8,15 @@ from pr_review_extractor.config import AgentCoreMemoryConfig
 
 # Six orthogonal review areas grounded in CodeRabbit, Qodo, Greptile, and Google Eng-Practices
 REVIEW_AREA_VALUES: list[str] = [
-    "correctness",
-    "design-api",
-    "security-reliability",
-    "performance",
-    "testing",
-    "maintainability",
+    "correctness", "design-api", "security-reliability", "performance", "testing", "maintainability",
 ]
 
-TRUST_TIER_VALUES: list[str] = [
-    "senior",
-    "high_volume",
-    "team",
-]
+TRUST_TIER_VALUES: list[str] = ["senior", "high_volume", "team"]
 
 # Orthogonal enforcement/severity axis (Google Blocking vs Nit, Greptile P0-P2 / noise suppression)
-ENFORCEMENT_VALUES: list[str] = [
-    "blocking",
-    "advisory",
-    "review_waiver",
-]
+ENFORCEMENT_VALUES: list[str] = ["blocking", "advisory", "review_waiver"]
 
-DEFAULT_LANGUAGE_VALUES: list[str] = [
-    "python",
-    "typescript",
-    "rust",
-    "go",
-    "java",
-    "cross-sdk",
-]
+DEFAULT_LANGUAGE_VALUES: list[str] = ["python", "typescript", "rust", "go", "java", "cross-sdk"]
 
 
 def _semantic_extraction_prompt(domain_context: str, repo_languages: list[str]) -> str:
@@ -135,44 +115,30 @@ def _preference_consolidation_prompt() -> str:
     )
 
 
-def _episodic_extraction_prompt(domain_context: str) -> str:
-    return (
-        f"Domain context: {domain_context}\n"
-        "Capture high-signal code review episodes where a trusted maintainer caught a meaningful bug, "
-        "subtle edge case, API design flaw, regression risk, or architectural mismatch.\n"
-        "Include: (a) what kind of change was proposed, (b) what the maintainer flagged and why "
-        "(prioritizing high COMBINED_WEIGHT and hand-written rationale), and (c) the intended fix or design resolution."
-    )
-
-
-def _episodic_consolidation_prompt() -> str:
-    return (
-        "Group related review threads from the same PR session into cohesive code-review episodes. "
-        "Preserve the weight/authority context of the reviewing maintainer and avoid losing technical specifics."
-    )
-
-
-def _episodic_reflection_prompt() -> str:
-    return (
-        "Reflect across historical PR review episodes to synthesize recurring failure modes, "
-        "high-leverage review checklists, and subtle traps in this repository. "
-        "Give highest prominence to patterns repeatedly flagged by core_maintainers with hand-written feedback."
-    )
-
-
 def build_indexed_keys() -> list[dict[str, str]]:
     """Return typed metadata keys indexed on the AgentCore Memory resource for filtered retrieval."""
     # Max 10 indexed keys per memory and they can never be removed; keep spare slots.
     # `repo` is omitted (the namespace already isolates by repo) and weight floats are not stored
     # on records at all (they gate admission at ingestion and are never filtered on).
-    return [
-        {"key": "review_tag", "type": "STRING"},
-        {"key": "module", "type": "STRING"},
-        {"key": "trust_tier", "type": "STRING"},
-        {"key": "enforcement", "type": "STRING"},
-        {"key": "review_area", "type": "STRINGLIST"},
-        {"key": "sdk_language", "type": "STRINGLIST"},
+    strings = ("review_tag", "module", "trust_tier", "enforcement")
+    return [{"key": k, "type": "STRING"} for k in strings] + [
+        {"key": k, "type": "STRINGLIST"} for k in ("review_area", "sdk_language")
     ]
+
+
+def _llm_inferred(key: str, type_: str, definition: str, instruction: str, validation: dict) -> dict[str, Any]:
+    return {
+        "key": key,
+        "type": type_,
+        "extractionType": "LLM_INFERRED",
+        "extractionConfig": {
+            "llmExtractionConfig": {
+                "definition": definition,
+                "llmExtractionInstruction": instruction,
+                "validation": validation,
+            }
+        },
+    }
 
 
 def build_memory_record_schema(repo_languages: list[str] | None = None) -> dict[str, Any]:
@@ -183,276 +149,124 @@ def build_memory_record_schema(repo_languages: list[str] | None = None) -> dict[
         "metadataSchema": [
             # STRICTLY_CONSISTENT (max 3/strategy): copied exactly from event metadata, and records
             # with different values never merge during consolidation.
-            {
-                "key": "review_tag",
-                "type": "STRING",
-                "extractionType": "STRICTLY_CONSISTENT",
-            },
-            {
-                "key": "module",
-                "type": "STRING",
-                "extractionType": "STRICTLY_CONSISTENT",
-            },
-            {
-                "key": "trust_tier",
-                "type": "STRING",
-                "extractionType": "LLM_INFERRED",
-                "extractionConfig": {
-                    "llmExtractionConfig": {
-                        "definition": "Highest trust tier of the maintainer(s) backing this memory record.",
-                        "llmExtractionInstruction": (
-                            "Select the highest TRUST_TIER explicitly cited in the source review feedback."
-                        ),
-                        "validation": {
-                            "stringValidation": {"allowedValues": TRUST_TIER_VALUES}
-                        },
+            {"key": "review_tag", "type": "STRING", "extractionType": "STRICTLY_CONSISTENT"},
+            {"key": "module", "type": "STRING", "extractionType": "STRICTLY_CONSISTENT"},
+            _llm_inferred(
+                "trust_tier", "STRING",
+                "Highest trust tier of the maintainer(s) backing this memory record.",
+                "Select the highest TRUST_TIER explicitly cited in the source review feedback.",
+                {"stringValidation": {"allowedValues": TRUST_TIER_VALUES}},
+            ),
+            _llm_inferred(
+                "enforcement", "STRING",
+                (
+                    "Enforcement severity: 'blocking' for hard standards/invariants to enforce, "
+                    "'advisory' for positive maintainer style/process preferences, or "
+                    "'review_waiver' ONLY for explicit waivers telling reviewers not to flag something."
+                ),
+                (
+                    "Classify as 'blocking' for '[RULE]' standards, 'advisory' for '[PREFER]' "
+                    "preferences, or 'review_waiver' ONLY for '[WAIVER]' exceptions telling "
+                    "reviewers what NOT to nitpick. Coding rules that say 'Do not use X' are "
+                    "'blocking' or 'advisory', NOT 'review_waiver'."
+                ),
+                {"stringValidation": {"allowedValues": ENFORCEMENT_VALUES}},
+            ),
+            _llm_inferred(
+                "review_area", "STRINGLIST",
+                "Engineering review domains applicable to this memory record.",
+                "Assign 1 to 3 relevant review areas from the allowed values.",
+                {"stringListValidation": {"allowedValues": REVIEW_AREA_VALUES, "maxItems": 3}},
+            ),
+            _llm_inferred(
+                "sdk_language", "STRINGLIST",
+                "Programming language(s)/SDK(s) this memory record applies to.",
+                (
+                    "If this rule/preference is specific to one language (e.g., Python asyncio, "
+                    "Rust tokio, TypeScript types), list ONLY that language. If it is general, "
+                    f"language-agnostic, or cross-SDK, list ALL of [{langs_str}] so single-language "
+                    "queries include it."
+                ),
+                {
+                    "stringListValidation": {
+                        "allowedValues": allowed_langs,
+                        "maxItems": min(len(allowed_langs), 5),
                     }
                 },
-            },
-            {
-                "key": "enforcement",
-                "type": "STRING",
-                "extractionType": "LLM_INFERRED",
-                "extractionConfig": {
-                    "llmExtractionConfig": {
-                        "definition": (
-                            "Enforcement severity: 'blocking' for hard standards/invariants to enforce, "
-                            "'advisory' for positive maintainer style/process preferences, or "
-                            "'review_waiver' ONLY for explicit waivers telling reviewers not to flag something."
-                        ),
-                        "llmExtractionInstruction": (
-                            "Classify as 'blocking' for '[RULE]' standards, 'advisory' for '[PREFER]' "
-                            "preferences, or 'review_waiver' ONLY for '[WAIVER]' exceptions telling "
-                            "reviewers what NOT to nitpick. Coding rules that say 'Do not use X' are "
-                            "'blocking' or 'advisory', NOT 'review_waiver'."
-                        ),
-                        "validation": {
-                            "stringValidation": {"allowedValues": ENFORCEMENT_VALUES}
-                        },
-                    }
-                },
-            },
-            {
-                "key": "review_area",
-                "type": "STRINGLIST",
-                "extractionType": "LLM_INFERRED",
-                "extractionConfig": {
-                    "llmExtractionConfig": {
-                        "definition": "Engineering review domains applicable to this memory record.",
-                        "llmExtractionInstruction": (
-                            "Assign 1 to 3 relevant review areas from the allowed values."
-                        ),
-                        "validation": {
-                            "stringListValidation": {
-                                "allowedValues": REVIEW_AREA_VALUES,
-                                "maxItems": 3,
-                            }
-                        },
-                    }
-                },
-            },
-            {
-                "key": "sdk_language",
-                "type": "STRINGLIST",
-                "extractionType": "LLM_INFERRED",
-                "extractionConfig": {
-                    "llmExtractionConfig": {
-                        "definition": "Programming language(s)/SDK(s) this memory record applies to.",
-                        "llmExtractionInstruction": (
-                            "If this rule/preference is specific to one language (e.g., Python asyncio, "
-                            "Rust tokio, TypeScript types), list ONLY that language. If it is general, "
-                            f"language-agnostic, or cross-SDK, list ALL of [{langs_str}] so single-language "
-                            "queries include it."
-                        ),
-                        "validation": {
-                            "stringListValidation": {
-                                "allowedValues": allowed_langs,
-                                "maxItems": min(len(allowed_langs), 5),
-                            }
-                        },
-                    }
-                },
-            },
-            {
-                # Approximate provenance (LLM-inferred, NOT indexed): AWS warns LLM extraction is not
-                # exact, and consolidation re-extracts metadata from merged content. Max 5 items.
-                "key": "source_prs",
-                "type": "STRINGLIST",
-                "extractionType": "LLM_INFERRED",
-                "extractionConfig": {
-                    "llmExtractionConfig": {
-                        "definition": "Pull request numbers whose review feedback supports this memory record.",
-                        "llmExtractionInstruction": (
-                            "List the PR numbers (digits only, e.g. '6995') from the PR=#N fields of the "
-                            "REVIEW_METADATA headers that support this record, highest-authority first; "
-                            "when consolidating, keep the union up to 5."
-                        ),
-                        "validation": {"stringListValidation": {"maxItems": 5}},
-                    }
-                },
-            },
+            ),
+            # Approximate provenance (LLM-inferred, NOT indexed): AWS warns LLM extraction is not
+            # exact, and consolidation re-extracts metadata from merged content. Max 5 items.
+            _llm_inferred(
+                "source_prs", "STRINGLIST",
+                "Pull request numbers whose review feedback supports this memory record.",
+                (
+                    "List the PR numbers (digits only, e.g. '6995') from the PR=#N fields of the "
+                    "REVIEW_METADATA headers that support this record, highest-authority first; "
+                    "when consolidating, keep the union up to 5."
+                ),
+                {"stringListValidation": {"maxItems": 5}},
+            ),
         ]
     }
 
 
-def _record_expiry_block(cfg: AgentCoreMemoryConfig) -> dict[str, Any] | None:
-    if cfg.record_expiry_days is None:
-        return None
-    # recordExpirySpecification is a tagged union: set only recordExpiryDurationDays
-    return {"recordExpiryDurationDays": cfg.record_expiry_days}
-
-
 def build_memory_strategies(cfg: AgentCoreMemoryConfig) -> list[dict[str, Any]]:
-    """Construct domain-tuned memoryStrategies for CreateMemory."""
+    """Construct domain-tuned memoryStrategies for CreateMemory.
+
+    `custom` mode wraps each strategy in customMemoryStrategy with prompt overrides; any other
+    mode uses the built-in strategy types (which require no memoryExecutionRoleArn).
+    """
     prefix = cfg.namespace_prefix.rstrip("/")
-    record_schema = (
-        build_memory_record_schema(cfg.repo_languages) if cfg.enable_metadata_schema else None
-    )
-    expiry = _record_expiry_block(cfg)
+    custom = cfg.strategy_mode == "custom"
+    record_schema = build_memory_record_schema(cfg.repo_languages) if cfg.enable_metadata_schema else None
+    specs: list[tuple[str, str, str, str, str, str, str, str]] = []
+    if cfg.enable_semantic_strategy:
+        specs.append((
+            "pr_review_standards",
+            "standards",
+            "semanticMemoryStrategy",
+            "semanticOverride",
+            "Extracts and consolidates authoritative codebase standards, architectural invariants, "
+            "and API rules weighted by maintainer trust and hand-written rationale.",
+            "Codebase standards and technical invariants from PR reviews.",
+            _semantic_extraction_prompt(cfg.domain_context, cfg.repo_languages),
+            _semantic_consolidation_prompt(),
+        ))
+    if cfg.enable_preference_strategy:
+        specs.append((
+            "maintainer_preferences",
+            "preferences",
+            "userPreferenceMemoryStrategy",
+            "userPreferenceOverride",
+            "Captures recurring top-maintainer code style, API design, testing, and PR scoping "
+            "preferences plus explicit reviewer waivers from hand-written review feedback.",
+            "Maintainer coding and review preferences from PR reviews.",
+            _preference_extraction_prompt(cfg.domain_context, cfg.repo_languages),
+            _preference_consolidation_prompt(),
+        ))
+    if not specs:
+        raise ValueError("At least one memory strategy must be enabled.")
 
     strategies: list[dict[str, Any]] = []
-
-    if cfg.strategy_mode == "custom":
-        if cfg.enable_semantic_strategy:
-            strat: dict[str, Any] = {
-                "name": "pr_review_standards",
-                "description": (
-                    "Extracts and consolidates authoritative codebase standards, architectural invariants, "
-                    "and API rules weighted by maintainer trust and hand-written rationale."
-                ),
-                "namespaceTemplates": [f"{prefix}/{{actorId}}/standards/"],
-                "configuration": {
-                    "semanticOverride": {
-                        "extraction": {
-                            "appendToPrompt": _semantic_extraction_prompt(
-                                cfg.domain_context,
-                                cfg.repo_languages,
-                            ),
-                            "modelId": cfg.extraction_model_id,
-                        },
-                        "consolidation": {
-                            "appendToPrompt": _semantic_consolidation_prompt(),
-                            "modelId": cfg.consolidation_model_id,
-                        },
-                    }
-                },
+    for name, ns, builtin_type, override, custom_desc, builtin_desc, extraction, consolidation in specs:
+        strat: dict[str, Any] = {
+            "name": name,
+            "description": custom_desc if custom else builtin_desc,
+            "namespaceTemplates": [f"{prefix}/{{actorId}}/{ns}/"],
+        }
+        if custom:
+            strat["configuration"] = {
+                override: {
+                    "extraction": {"appendToPrompt": extraction, "modelId": cfg.extraction_model_id},
+                    "consolidation": {"appendToPrompt": consolidation, "modelId": cfg.consolidation_model_id},
+                }
             }
-            if record_schema:
-                strat["memoryRecordSchema"] = record_schema
-            if expiry:
-                strat["recordExpirySpecification"] = expiry
-            strategies.append({"customMemoryStrategy": strat})
-
-        if cfg.enable_preference_strategy:
-            strat = {
-                "name": "maintainer_preferences",
-                "description": (
-                    "Captures recurring top-maintainer code style, API design, testing, and PR scoping "
-                    "preferences plus explicit reviewer waivers from hand-written review feedback."
-                ),
-                "namespaceTemplates": [f"{prefix}/{{actorId}}/preferences/"],
-                "configuration": {
-                    "userPreferenceOverride": {
-                        "extraction": {
-                            "appendToPrompt": _preference_extraction_prompt(
-                                cfg.domain_context,
-                                cfg.repo_languages,
-                            ),
-                            "modelId": cfg.extraction_model_id,
-                        },
-                        "consolidation": {
-                            "appendToPrompt": _preference_consolidation_prompt(),
-                            "modelId": cfg.consolidation_model_id,
-                        },
-                    }
-                },
-            }
-            if record_schema:
-                strat["memoryRecordSchema"] = record_schema
-            if expiry:
-                strat["recordExpirySpecification"] = expiry
-            strategies.append({"customMemoryStrategy": strat})
-
-        if cfg.enable_episodic_strategy:
-            reflection_cfg: dict[str, Any] = {
-                "appendToPrompt": _episodic_reflection_prompt(),
-                "modelId": cfg.reflection_model_id,
-                "namespaceTemplates": [f"{prefix}/{{actorId}}/reflections/"],
-            }
-            if record_schema:
-                reflection_cfg["memoryRecordSchema"] = record_schema
-            strat = {
-                "name": "pr_review_episodes",
-                "description": (
-                    "Records concrete historical PR review episodes and synthesizes cross-PR reflections "
-                    "on recurring failure modes caught by trusted maintainers."
-                ),
-                "namespaceTemplates": [f"{prefix}/{{actorId}}/episodes/{{sessionId}}/"],
-                "configuration": {
-                    "episodicOverride": {
-                        "extraction": {
-                            "appendToPrompt": _episodic_extraction_prompt(cfg.domain_context),
-                            "modelId": cfg.extraction_model_id,
-                        },
-                        "consolidation": {
-                            "appendToPrompt": _episodic_consolidation_prompt(),
-                            "modelId": cfg.consolidation_model_id,
-                        },
-                        "reflection": reflection_cfg,
-                    }
-                },
-            }
-            if record_schema:
-                strat["memoryRecordSchema"] = record_schema
-            if expiry:
-                strat["recordExpirySpecification"] = expiry
-            strategies.append({"customMemoryStrategy": strat})
-    else:
-        # Built-in strategy mode (requires no memoryExecutionRoleArn)
-        if cfg.enable_semantic_strategy:
-            strat = {
-                "name": "pr_review_standards",
-                "description": "Codebase standards and technical invariants from PR reviews.",
-                "namespaceTemplates": [f"{prefix}/{{actorId}}/standards/"],
-            }
-            if record_schema:
-                strat["memoryRecordSchema"] = record_schema
-            if expiry:
-                strat["recordExpirySpecification"] = expiry
-            strategies.append({"semanticMemoryStrategy": strat})
-
-        if cfg.enable_preference_strategy:
-            strat = {
-                "name": "maintainer_preferences",
-                "description": "Maintainer coding and review preferences from PR reviews.",
-                "namespaceTemplates": [f"{prefix}/{{actorId}}/preferences/"],
-            }
-            if record_schema:
-                strat["memoryRecordSchema"] = record_schema
-            if expiry:
-                strat["recordExpirySpecification"] = expiry
-            strategies.append({"userPreferenceMemoryStrategy": strat})
-
-        if cfg.enable_episodic_strategy:
-            reflection_builtin: dict[str, Any] = {
-                "namespaceTemplates": [f"{prefix}/{{actorId}}/reflections/"],
-            }
-            if record_schema:
-                reflection_builtin["memoryRecordSchema"] = record_schema
-            strat = {
-                "name": "pr_review_episodes",
-                "description": "Historical PR review episodes and cross-PR reflections.",
-                "namespaceTemplates": [f"{prefix}/{{actorId}}/episodes/{{sessionId}}/"],
-                "reflectionConfiguration": reflection_builtin,
-            }
-            if record_schema:
-                strat["memoryRecordSchema"] = record_schema
-            if expiry:
-                strat["recordExpirySpecification"] = expiry
-            strategies.append({"episodicMemoryStrategy": strat})
-
-    if not strategies:
-        raise ValueError("At least one memory strategy must be enabled.")
+        if record_schema:
+            strat["memoryRecordSchema"] = record_schema
+        if cfg.record_expiry_days is not None:
+            # recordExpirySpecification is a tagged union: set only recordExpiryDurationDays
+            strat["recordExpirySpecification"] = {"recordExpiryDurationDays": cfg.record_expiry_days}
+        strategies.append({"customMemoryStrategy" if custom else builtin_type: strat})
     return strategies
 
 
@@ -464,7 +278,6 @@ def build_create_memory_payload(cfg: AgentCoreMemoryConfig) -> dict[str, Any]:
             "Either configure an IAM role ARN (run `pr-review-extractor iam-policy` for the template) "
             "or set memory.strategy_mode='builtin'."
         )
-
     payload: dict[str, Any] = {
         "name": cfg.memory_name,
         "description": cfg.description,
@@ -482,26 +295,16 @@ def build_create_memory_payload(cfg: AgentCoreMemoryConfig) -> dict[str, Any]:
     return payload
 
 
-def build_execution_role_policies(
-    cfg: AgentCoreMemoryConfig,
-    account_id: str = "<AWS_ACCOUNT_ID>",
-) -> dict[str, Any]:
+def build_execution_role_policies(cfg: AgentCoreMemoryConfig, account_id: str = "<AWS_ACCOUNT_ID>") -> dict[str, Any]:
     """Return minimal IAM Trust Policy and Permissions Policy for customMemoryStrategy."""
-    model_ids = sorted(
-        {cfg.extraction_model_id, cfg.consolidation_model_id, cfg.reflection_model_id}
-    )
-    model_resources: list[str] = []
-    for mid in model_ids:
+    model_resources: set[str] = set()
+    for mid in {cfg.extraction_model_id, cfg.consolidation_model_id}:
         # Support both cross-region inference profiles (us.*) and foundation model IDs
         if mid.startswith(("us.", "eu.", "ap.", "global.")):
-            model_resources.append(
-                f"arn:aws:bedrock:*:{account_id}:inference-profile/{mid}"
-            )
-            base_mid = mid.split(".", 1)[1]
-            model_resources.append(f"arn:aws:bedrock:*::foundation-model/{base_mid}")
+            model_resources.add(f"arn:aws:bedrock:*:{account_id}:inference-profile/{mid}")
+            model_resources.add(f"arn:aws:bedrock:*::foundation-model/{mid.split('.', 1)[1]}")
         else:
-            model_resources.append(f"arn:aws:bedrock:{cfg.region}::foundation-model/{mid}")
-
+            model_resources.add(f"arn:aws:bedrock:{cfg.region}::foundation-model/{mid}")
     return {
         "trust_policy": {
             "Version": "2012-10-17",
@@ -512,9 +315,7 @@ def build_execution_role_policies(
                     "Action": "sts:AssumeRole",
                     "Condition": {
                         "StringEquals": {"aws:SourceAccount": account_id},
-                        "ArnLike": {
-                            "aws:SourceArn": f"arn:aws:bedrock-agentcore:{cfg.region}:{account_id}:*"
-                        },
+                        "ArnLike": {"aws:SourceArn": f"arn:aws:bedrock-agentcore:{cfg.region}:{account_id}:*"},
                     },
                 }
             ],
@@ -525,11 +326,8 @@ def build_execution_role_policies(
                 {
                     "Sid": "AllowBedrockModelInvocationForMemoryStrategies",
                     "Effect": "Allow",
-                    "Action": [
-                        "bedrock:InvokeModel",
-                        "bedrock:InvokeModelWithResponseStream",
-                    ],
-                    "Resource": sorted(set(model_resources)),
+                    "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+                    "Resource": sorted(model_resources),
                 }
             ],
         },
