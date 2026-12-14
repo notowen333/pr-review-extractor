@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -10,6 +11,14 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from pr_review_extractor.backtest import (
+    DEFAULT_JUDGE_MODEL,
+    Judge,
+    dump,
+    render_markdown,
+    run_backtest,
+    split_report,
+)
 from pr_review_extractor.config import ExtractorConfig, load_config
 from pr_review_extractor.decider import (
     BedrockDeciderClient,
@@ -219,9 +228,12 @@ def setup_memory_cmd(
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print CreateMemory payload without calling AWS.")] = False,
     wait: Annotated[bool, typer.Option("--wait/--no-wait", help="Wait for memory resource to become ACTIVE.")] = True,
     reuse_existing: Annotated[bool, typer.Option("--reuse-existing/--force-create", help="Reuse memory with matching name if present.")] = True,
+    name: Annotated[str | None, typer.Option("--name", help="Override memory.memory_name (e.g. a fresh rebuild or backtest memory).")] = None,
 ) -> None:
     """Provision (or preview) the domain-configured Bedrock AgentCore Memory resource."""
     cfg = _load_cfg(config, region=region, role_arn=role_arn)
+    if name:
+        cfg = cfg.model_copy(update={"memory": cfg.memory.model_copy(update={"memory_name": name})})
     if dry_run:
         # Allow dry-run preview even if role_arn is still a placeholder
         preview_cfg = cfg.memory
@@ -468,6 +480,66 @@ def dedup_cmd(
         verb = "Deleted" if apply else "Would delete"
         console.print(f"[bold]{strategy}:[/bold] {len(clusters)} duplicate cluster(s); {verb} {n_del} record(s).")
     console.print(f"Log: {log_path}")
+
+
+@app.command("backtest-split")
+def backtest_split_cmd(
+    config: Annotated[Path, typer.Option("--config", "-c", help="Path to YAML config file.")],
+    cutoff: Annotated[str, typer.Option("--cutoff", help="ISO date; units before it train, PRs from it on are tested.")],
+    input_path: Annotated[Path | None, typer.Option("--input", "-i", help="Full scored report JSON.")] = None,
+    output: Annotated[Path | None, typer.Option("--output", "-o", help="Train report JSON to ingest.")] = None,
+) -> None:
+    """Write the pre-cutoff training report (ingest it into a fresh backtest memory)."""
+    cfg = _load_cfg(config)
+    src = input_path or _default_report_path(cfg)
+    report = ScoringReport.model_validate_json(src.read_text(encoding="utf-8"))
+    train, test = split_report(report, _parse_cutoff(cutoff))
+    out = output or src.with_name(src.stem + f".train-before-{cutoff}.json")
+    out.write_text(train.model_dump_json(indent=2), encoding="utf-8")
+    n_test = sum(len(v) for v in test.values())
+    console.print(
+        f"Train: {len(train.scored_units)} units -> {out}\nTest: {len(test)} PRs, {n_test} maintainer units"
+    )
+
+
+@app.command("backtest")
+def backtest_cmd(
+    config: Annotated[Path, typer.Option("--config", "-c", help="Path to YAML config file.")],
+    memory_id: Annotated[str, typer.Option("--memory-id", help="Backtest memory built from pre-cutoff units only.")],
+    cutoff: Annotated[str, typer.Option("--cutoff", help="Same ISO date used for backtest-split.")],
+    input_path: Annotated[Path | None, typer.Option("--input", "-i", help="Full scored report JSON.")] = None,
+    top_k: Annotated[int, typer.Option("--top-k", help="Records per consumer query.")] = 5,
+    min_score: Annotated[float, typer.Option("--min-score", help="Consumer similarity floor.")] = 0.45,
+    judge_model: Annotated[str, typer.Option("--judge-model", help="Bedrock model for the offline judge.")] = DEFAULT_JUDGE_MODEL,
+    max_prs: Annotated[int | None, typer.Option("--max-prs", help="Limit test PRs (most recent first).")] = None,
+) -> None:
+    """Run the temporal backtest: hit rate, precision, coverage (offline LLM judge)."""
+    cfg = _load_cfg(config)
+    src = input_path or _default_report_path(cfg)
+    report = ScoringReport.model_validate_json(src.read_text(encoding="utf-8"))
+    _, test = split_report(report, _parse_cutoff(cutoff))
+    if max_prs:
+        test = {k: test[k] for k in sorted(test, reverse=True)[:max_prs]}
+    ingestor = AgentCoreReviewIngestor(cfg, memory_id=memory_id)
+    summary = run_backtest(
+        ingestor,
+        test,
+        roots=cfg.memory.module_path_roots,
+        judge=Judge(judge_model, region=cfg.memory.region),
+        top_k=top_k,
+        min_score=min_score,
+    )
+    stem = Path(cfg.scrape.cache_dir) / f"{cfg.repo.replace('/', '__')}.backtest-{cutoff}"
+    stem.with_suffix(".json").write_text(dump(summary), encoding="utf-8")
+    md = render_markdown(summary, cutoff=cutoff, memory_id=memory_id)
+    stem.with_suffix(".md").write_text(md, encoding="utf-8")
+    console.print(md)
+    console.print(f"\nSaved: {stem}.json / .md")
+
+
+def _parse_cutoff(value: str) -> datetime:
+    dt = datetime.fromisoformat(value)
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 @app.command("run")
