@@ -37,6 +37,7 @@ def test_custom_memory_payload_matches_botocore_schema() -> None:
     ]
     indexed = {k["key"]: k["type"] for k in default_payload["indexedKeys"]}
     assert indexed["combined_weight"] == "NUMBER"
+    assert indexed["review_tag"] == "STRING"
     assert indexed["trust_tier"] == "STRING"
     assert indexed["enforcement"] == "STRING"
     assert indexed["review_area"] == "STRINGLIST"

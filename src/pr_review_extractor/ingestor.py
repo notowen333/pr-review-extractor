@@ -96,6 +96,7 @@ def _format_maintainer_feedback(unit: ScoredReviewUnit) -> str:
         f"REPO={unit.repo} "
         f"PR=#{unit.pr_number} "
         f"PR_DATE={pr_date} "
+        f"REVIEW_TAG={unit.review_tag} "
         f"DETECTED_LANGUAGES={detected_lang} "
         f"AUTHOR=@{unit.primary_author} "
         f"TRUST_TIER={unit.trust_tier} "
@@ -148,6 +149,7 @@ def _build_turns_for_unit(unit: ScoredReviewUnit) -> list[dict[str, Any]]:
                 f"REPO={unit.repo} "
                 f"PR=#{unit.pr_number} "
                 f"PR_DATE={pr_date} "
+                f"REVIEW_TAG={unit.review_tag} "
                 f"DETECTED_LANGUAGES={detected_lang} "
                 f"AUTHOR=@{turn.author} "
                 f"TRUST_TIER={turn.trust_tier} "
@@ -239,8 +241,13 @@ def prepare_memory_events(
             session_id = (
                 f"pr-{current_pr_num}" if p_idx == 1 else f"pr-{current_pr_num}-part-{p_idx}"
             )
+            review_tag = next(
+                (u.review_tag for u in c_units if u.review_tag and u.review_tag != "standard"),
+                "standard",
+            )
             metadata: dict[str, dict[str, str]] = {
                 "repo": {"stringValue": _sanitize_metadata_value(config.repo)},
+                "review_tag": {"stringValue": _sanitize_metadata_value(review_tag)},
                 "pr_number": {"stringValue": str(current_pr_num)},
                 "top_author": {"stringValue": _sanitize_metadata_value(top_unit.primary_author)},
                 "top_trust_tier": {"stringValue": top_unit.trust_tier},
@@ -359,6 +366,7 @@ class AgentCoreReviewIngestor:
         enforcement: str | None = None,
         review_area: str | None = None,
         sdk_language: str | None = None,
+        review_tag: str | None = None,
     ) -> list[dict[str, Any]]:
         filters: list[dict[str, Any]] = []
         if min_combined_weight is not None:
@@ -401,6 +409,14 @@ class AgentCoreReviewIngestor:
                     "right": {"metadataValue": {"stringValue": sdk_language}},
                 }
             )
+        if review_tag is not None:
+            filters.append(
+                {
+                    "left": {"metadataKey": "review_tag"},
+                    "operator": "EQUALS_TO",
+                    "right": {"metadataValue": {"stringValue": review_tag}},
+                }
+            )
         return filters
 
     def _resolve_namespace(self, strategy: str) -> str:
@@ -430,6 +446,7 @@ class AgentCoreReviewIngestor:
         enforcement: str | None = None,
         review_area: str | None = None,
         sdk_language: str | None = None,
+        review_tag: str | None = None,
         max_records: int = 100,
         scan_limit: int = 500,
     ) -> list[dict[str, Any]]:
@@ -441,6 +458,7 @@ class AgentCoreReviewIngestor:
             enforcement=enforcement,
             review_area=review_area,
             sdk_language=sdk_language,
+            review_tag=review_tag,
         )
         records: list[dict[str, Any]] = []
         next_token: str | None = None
@@ -479,6 +497,7 @@ class AgentCoreReviewIngestor:
         enforcement: str | None = None,
         review_area: str | None = None,
         sdk_language: str | None = None,
+        review_tag: str | None = None,
         top_k: int = 10,
         min_score: float | None = None,
     ) -> list[dict[str, Any]]:
@@ -490,6 +509,7 @@ class AgentCoreReviewIngestor:
             enforcement=enforcement,
             review_area=review_area,
             sdk_language=sdk_language,
+            review_tag=review_tag,
         )
 
         search_criteria: dict[str, Any] = {

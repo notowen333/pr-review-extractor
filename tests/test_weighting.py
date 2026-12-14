@@ -40,6 +40,8 @@ def test_handwritten_assessment_filters_boilerplate_and_commands() -> None:
         "True: the timer starts in `_execute`. This reply is written by an AI agent of the team on behalf of @dev.",
         "<details><summary>Agent Review Recommendation: Merge</summary>\n### ✅ **Recommendation: Merge**\nLooks great!",
         "> **Assessment**: Request Changes (re-review of `35ecead`)\n> ⚠️ The force-push dropped work.",
+        "**Assessment**: Request Changes\n\nReviewed at `e0a0039e`. Two regressions found.",
+        "[arielnabavian-ai]\n\n**improvement** - Subclass should declare narrower return type.",
     ):
         ghost_res = assess_handwritten_feedback(ghost, wcfg)
         assert ghost_res.is_ai_or_templated is True, f"Missed ghostwritten sample: {ghost!r}"
@@ -311,3 +313,65 @@ def test_per_tier_write_time_admission_gate_admits_senior_easier_than_team() -> 
     assert "pr201-thread-t-senior" in unit_ids
     assert "pr201-thread-t-team" not in unit_ids
     assert report.dropped_reasons.get("below_tier_quality_gate:team") == 1
+
+
+def test_priority_labels_map_to_deterministic_review_tag() -> None:
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    senior = GitHubUser(login="senior-eng", author_association="MEMBER")
+    pr_author = GitHubUser(login="author", author_association="CONTRIBUTOR")
+    prose = (
+        "Public SDK methods must use explicit keyword-only options instead of **kwargs "
+        "because silent kwarg absorption breaks static type checking and hides breaking changes."
+    )
+
+    scraped = ScrapedRepository(
+        repo="strands-agents/harness-SDK",
+        scraped_at=now,
+        contributor_commits={"senior-eng": 50, "author": 5},
+        pull_requests=[
+            RawPullRequest(
+                number=301,
+                title="Public API change",
+                state="MERGED",
+                author=pr_author,
+                merged_by=senior,
+                created_at=now,
+                merged_at=now,
+                labels=["api/needs-review", "python"],
+                review_threads=[
+                    RawReviewThread(
+                        id="t-api",
+                        path="src/api.py",
+                        line=5,
+                        comments=[RawReviewComment(id="c1", author=senior, body=prose, created_at=now, path="src/api.py")],
+                    )
+                ],
+            ),
+            RawPullRequest(
+                number=302,
+                title="Internal refactor",
+                state="MERGED",
+                author=pr_author,
+                merged_by=senior,
+                created_at=now,
+                merged_at=now,
+                labels=["python"],
+                review_threads=[
+                    RawReviewThread(
+                        id="t-std",
+                        path="src/internal.py",
+                        line=5,
+                        comments=[RawReviewComment(id="c2", author=senior, body=prose, created_at=now, path="src/internal.py")],
+                    )
+                ],
+            ),
+        ],
+    )
+    cfg = ExtractorConfig(
+        repo="strands-agents/harness-SDK",
+        trust={"senior_engineers": ["senior-eng"]},
+        memory={"priority_labels": {"api-bar-raiser": ["api/needs-review", "api/review-complete"]}},
+    )
+    report = score_repository_reviews(scraped, cfg, reference_time=now)
+    tags = {u.pr_number: u.review_tag for u in report.scored_units}
+    assert tags == {301: "api-bar-raiser", 302: "standard"}

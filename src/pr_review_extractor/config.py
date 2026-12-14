@@ -149,6 +149,13 @@ class AgentCoreMemoryConfig(BaseModel):
         default_factory=lambda: ["python", "typescript", "rust"],
         description="Languages indexed in sdk_language (max 10); general/cross-SDK rules tag all repo languages.",
     )
+    priority_labels: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Optional mapping from canonical review_tag (e.g. 'api-bar-raiser') to GitHub PR label names. "
+            "Propagated deterministically via STRICTLY_CONSISTENT metadata so callers can filter by review_tag."
+        ),
+    )
     domain_context: str = (
         "Software engineering pull request code reviews covering architecture, API contracts, "
         "correctness, testing, error handling, security, performance, and repository conventions."

@@ -213,6 +213,8 @@ class ScoredReviewUnit(BaseModel):
     pr_title: str
     pr_url: str
     pr_state: str
+    pr_labels: list[str] = Field(default_factory=list)
+    review_tag: str = "standard"
     kind: ReviewUnitKind
     primary_author: str
     trust_tier: TrustTier

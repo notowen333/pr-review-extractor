@@ -79,6 +79,7 @@ AI_TEMPLATE_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"generated (?:by|with)\b", re.IGNORECASE),
     re.compile(r"(?:prepared|written|authored) by an? ai agent\b", re.IGNORECASE),
     re.compile(r"\bon behalf of @[a-z0-9_-]+\b", re.IGNORECASE),
+    re.compile(r"^\s*\[[a-z0-9_-]+[-_]ai\]", re.IGNORECASE),
     re.compile(r"<!--\s*ops-week-review\b", re.IGNORECASE),
     re.compile(r"agent review recommendation\b", re.IGNORECASE),
     re.compile(r"###\s*(?:✅|❌|⚠️)\s*\*\*recommendation:", re.IGNORECASE),
@@ -353,6 +354,8 @@ class _CandidateUnit:
     pr_title: str
     pr_url: str
     pr_state: str
+    pr_labels: list[str]
+    review_tag: str
     kind: ReviewUnitKind
     primary_author: str
     trust_tier: TrustTier
@@ -411,6 +414,12 @@ def score_repository_reviews(
 
     for pr in scraped.pull_requests:
         pr_author_login = pr.author.normalized_login
+        pr_labels_lower = {lbl.strip().lower() for lbl in pr.labels}
+        pr_review_tag = "standard"
+        for tag_name, label_list in config.memory.priority_labels.items():
+            if pr_labels_lower & {lbl.strip().lower() for lbl in label_list}:
+                pr_review_tag = tag_name
+                break
 
         # 1. Inline review threads (highest fidelity: anchored to file & diff hunk)
         for thread in pr.review_threads:
@@ -482,6 +491,8 @@ def score_repository_reviews(
                     pr_title=pr.title,
                     pr_url=pr.url,
                     pr_state=pr.state,
+                    pr_labels=list(pr.labels),
+                    review_tag=pr_review_tag,
                     kind="review_thread",
                     primary_author=primary_comment.author.login,
                     trust_tier=primary_prof.tier,
@@ -541,6 +552,8 @@ def score_repository_reviews(
                     pr_title=pr.title,
                     pr_url=pr.url,
                     pr_state=pr.state,
+                    pr_labels=list(pr.labels),
+                    review_tag=pr_review_tag,
                     kind="review_body",
                     primary_author=rev.author.login,
                     trust_tier=prof.tier,
@@ -610,6 +623,8 @@ def score_repository_reviews(
                     pr_title=pr.title,
                     pr_url=pr.url,
                     pr_state=pr.state,
+                    pr_labels=list(pr.labels),
+                    review_tag=pr_review_tag,
                     kind="issue_comment",
                     primary_author=ic.author.login,
                     trust_tier=prof.tier,
@@ -718,6 +733,8 @@ def score_repository_reviews(
                 pr_title=cand.pr_title,
                 pr_url=cand.pr_url,
                 pr_state=cand.pr_state,
+                pr_labels=cand.pr_labels,
+                review_tag=cand.review_tag,
                 kind=cand.kind,
                 primary_author=cand.primary_author,
                 trust_tier=cand.trust_tier,

@@ -19,6 +19,7 @@ trust:
     - strandly-the-agent
     - strands-agent
     - agent-of-mkmeral
+    - arielnabavian     # Automated [arielnabavian-ai] / ops-week AI review account
   extra_bot_patterns:
     - "^strands-.*bot$"
 
@@ -39,6 +40,11 @@ memory:
     - python
     - typescript
     - rust
+  priority_labels:
+    api-bar-raiser:
+      - "api/needs-review"
+      - "api/review-complete"
+      - "breaking change"
   domain_context: >
     Pull request code reviews for strands-agents/harness-SDK covering SDK API ergonomics,
     agent/tool lifecycle invariants, async/streaming correctness, error handling, typing,

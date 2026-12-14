@@ -153,6 +153,8 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
         pr_title="Add async hook dispatch",
         pr_url="https://github.com/strands-agents/harness-SDK/pull/42",
         pr_state="MERGED",
+        pr_labels=["api/needs-review"],
+        review_tag="api-bar-raiser",
         kind="review_thread",
         primary_author="alice",
         trust_tier="senior",
@@ -199,7 +201,9 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
     assert events[0].payload[1]["conversational"]["role"] == "USER"
     assert "TRUST_TIER=senior" in events[0].payload[1]["conversational"]["content"]["text"]
     assert "PR_DATE=2026-11-20" in events[0].payload[1]["conversational"]["content"]["text"]
+    assert "REVIEW_TAG=api-bar-raiser" in events[0].payload[1]["conversational"]["content"]["text"]
     assert "DETECTED_LANGUAGES=python" in events[0].payload[1]["conversational"]["content"]["text"]
+    assert events[0].metadata["review_tag"] == {"stringValue": "api-bar-raiser"}
 
     memory_id = "strands_harness_sdk_pr_reviews-AbCdEf1234"
     fake_data = FakeDataClient()
@@ -230,6 +234,8 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
         enforcement="blocking",
         review_area="correctness",
         sdk_language="python",
+        review_tag="api-bar-raiser",
+        min_score=0.45,
     )
     assert len(records) == 1
     q_report = validator.validate(fake_data.queries_sent[0], retrieve_shape)
@@ -242,6 +248,7 @@ def test_prepared_events_and_query_validate_against_botocore_schema() -> None:
         min_combined_weight=0.70,
         enforcement="review_waiver",
         sdk_language="python",
+        review_tag="api-bar-raiser",
     )
     assert len(playbook) == 2
     # Highest combined_weight must be sorted first client-side

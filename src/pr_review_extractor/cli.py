@@ -376,6 +376,7 @@ def playbook_cmd(
     trust_tier: Annotated[str | None, typer.Option("--trust-tier", help="Filter trust_tier (senior | high_volume | team).")] = None,
     enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | review_waiver")] = None,
     language: Annotated[str | None, typer.Option("--language", help="Filter sdk_language (e.g. python, typescript, rust).")] = None,
+    review_tag: Annotated[str | None, typer.Option("--review-tag", help="Filter deterministic review_tag (e.g. api-bar-raiser).")] = None,
     max_records: Annotated[int, typer.Option("--max-records", help="Top N playbook records ranked by combined_weight.")] = 30,
 ) -> None:
     """Export top-ranked consolidated playbook records via list_memory_records (Call 1)."""
@@ -387,6 +388,7 @@ def playbook_cmd(
         trust_tier=trust_tier,
         enforcement=enforcement,
         sdk_language=language,
+        review_tag=review_tag,
         max_records=max_records,
     )
     console.print_json(json.dumps(records, indent=2, default=str))
@@ -403,6 +405,7 @@ def query_cmd(
     enforcement: Annotated[str | None, typer.Option("--enforcement", help="blocking | advisory | review_waiver")] = None,
     area: Annotated[str | None, typer.Option("--area", help="Filter review_area (correctness, design-api, security-reliability, performance, testing, maintainability).")] = None,
     language: Annotated[str | None, typer.Option("--language", help="Filter sdk_language (e.g. python, typescript, rust).")] = None,
+    review_tag: Annotated[str | None, typer.Option("--review-tag", help="Filter deterministic review_tag (e.g. api-bar-raiser).")] = None,
     top_k: Annotated[int, typer.Option("--top-k", help="Maximum records to retrieve.")] = 10,
     min_score: Annotated[float | None, typer.Option("--min-score", help="Drop semantic hits below this similarity score (e.g. 0.45).")] = None,
 ) -> None:
@@ -417,6 +420,7 @@ def query_cmd(
         enforcement=enforcement,
         review_area=area,
         sdk_language=language,
+        review_tag=review_tag,
         top_k=top_k,
         min_score=min_score,
     )

@@ -158,6 +158,7 @@ def build_indexed_keys() -> list[dict[str, str]]:
     """Return typed metadata keys indexed on the AgentCore Memory resource for filtered retrieval."""
     return [
         {"key": "repo", "type": "STRING"},
+        {"key": "review_tag", "type": "STRING"},
         {"key": "trust_tier", "type": "STRING"},
         {"key": "enforcement", "type": "STRING"},
         {"key": "author_weight", "type": "NUMBER"},
@@ -176,6 +177,11 @@ def build_memory_record_schema(repo_languages: list[str] | None = None) -> dict[
         "metadataSchema": [
             {
                 "key": "repo",
+                "type": "STRING",
+                "extractionType": "STRICTLY_CONSISTENT",
+            },
+            {
+                "key": "review_tag",
                 "type": "STRING",
                 "extractionType": "STRICTLY_CONSISTENT",
             },

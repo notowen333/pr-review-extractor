@@ -83,3 +83,14 @@ Living record of empirical findings, corpus benchmarks, architecture adjustments
   - `#7040` (*TS direct tool call `cancel()`*): bullseye (`0.471` — `controller.abort()` in tool callback `finally`).
   - `#7038` & `#7069` (unseen topics in 500-PR slice): padded `top_k=5` scored `0.38–0.44` and surfaced two PR-hygiene rules (*rebase onto main*, *update PR description test counts*).
   - **Fix:** Added explicit git/PR-hygiene exclusions to Decider + extraction prompts and optional `--min-score` (`0.45` recommended) on `query`.
+
+### 8. Two-Stage Live Reviewer Eval, Ghostwriting Hardening & Deterministic `review_tag`
+- **15-PR two-stage eval + 5-PR live LLM reviewer dry-run (Sonnet 4.6 on `SWS8Cy51PE`):**
+  - Removing meta-words (*"engineering principles"*, *"cross-SDK consistency"*) from Stage A queries eliminated boilerplate false matches completely.
+  - Across 5 open PRs (`#7051`, `#7040`, `#7032`, `#7068`, `#7033`), LLM-synthesized Stage A + Stage B (`min_score=0.45`, no tier/weight filters) produced **2 genuine line-level catches** (`#7051` post-call cancel check in `summarize.py`; `#7040` missing `abort()` in `tool-caller.ts` `finally`) and **3 clean `PASS`es** with **0 false-positive nits**.
+  - **Dropped blind `playbook` dump as a primary pattern:** Across 3,947 PRs, hundreds of senior comments score `0.90–0.99`, so "top 25 by `combined_weight`" is an arbitrary slice of verbose PR comments rather than universal repo guidelines. Static universal checklists belong in a small versioned doc; AC Memory serves targeted semantic retrieval.
+- **Full-corpus ghostwriting sweep (3,947 PRs):**
+  - Discovered 4 additional AI-ghostwritten patterns posted under trusted human accounts (`written by an AI agent ... on behalf of @`, `<summary>Agent Review Recommendation`, `**Assessment**: Request Changes`, and 67 `[arielnabavian-ai]` comments). Added all patterns to Stage-1 `AI_TEMPLATE_MARKERS`, excluded `arielnabavian` in `configs/harness-sdk.yaml`, and hardened Stage-2 `DECIDER_QUESTIONS` (verified 4/4 on live Strands Decider v2 calibration probe).
+- **Deterministic API Bar Raiser axis (`priority_labels` → `review_tag`):**
+  - `review_area=design-api` matched ~59% of all standards (too broad to isolate API Bar Raiser rulings on `api/needs-review` PRs, of which 176 historical PRs exist in `harness-SDK`).
+  - Added repo-generic `memory.priority_labels` mapping GitHub labels (`api/needs-review`, `api/review-complete`, `breaking change`) → `review_tag="api-bar-raiser"` (else `"standard"`), indexed as `STRICTLY_CONSISTENT` `STRING` metadata copied deterministically from `CreateEvent.metadata` (zero LLM tagging drift). Ready for fast ~5-min re-ingest from the cached Strands Decider v2 scores ($0 SageMaker).

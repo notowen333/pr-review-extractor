@@ -16,3 +16,8 @@ memory:
   region: us-east-1
   strategy_mode: custom
   memory_execution_role_arn: null
+  repo_languages:
+    - python
+  priority_labels: {}
+  # Example:
+  #   api-bar-raiser: ["api/needs-review", "api/review-complete", "breaking change"]

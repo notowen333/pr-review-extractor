@@ -1,36 +1,80 @@
 # pr-review-extractor
 
-Extracts historical PR review knowledge from trusted GitHub maintainers into an **Amazon Bedrock AgentCore Memory** resource. Geared toward `strands-agents/harness-SDK` (`configs/harness-sdk.yaml`) and configurable for any GitHub repo.
+Extracts curated, durable PR review knowledge from trusted GitHub maintainers into an **Amazon Bedrock AgentCore Memory** resource so downstream AI code-review agents can retrieve repo-specific invariants, API Bar Raiser rulings, and anti-nitpick waivers.
 
-One-shot historical pass only (no webhook/streaming ingestion yet).
+Geared toward `strands-agents/harness-SDK` ([configs/harness-sdk.yaml](configs/harness-sdk.yaml)) and configurable for any GitHub repository ([configs/generic-example.yaml](configs/generic-example.yaml)). Scope: one-shot historical PR backfill (no webhook/streaming ingestion yet).
 
-## Ingestion Architecture & Rules
+---
+
+## System Architecture
 
 ```mermaid
 flowchart LR
-    GH["GitHub Historical PRs\n(MERGED/CLOSED + CODEOWNERS)"] --> S1["Stage 1: Trust & $0 Filter\n(bots, untrusted, LGTM, macros)"]
-    S1 --> S2["Stage 2: Decider Classifier\n(Bedrock Haiku 4.5 or Strands Decider v2)"]
-    S2 --> W["Dual Weighting\n(author x handwritten x context)"]
-    W --> EV["PR Session Shaping\n(ASSISTANT=diff, USER=maintainer)"]
-    EV --> AC["AgentCore Memory\n(create_event -> custom strategies)"]
+    GH["GitHub Historical PRs\n(MERGED/CLOSED, labels, CODEOWNERS)"] --> S1["Stage 1: Trust & $0 Filter\n(bots, AI templates, LGTM, macros)"]
+    S1 --> S2["Stage 2: Decider Classifier\n(Strands Decider v2 or Haiku 4.5)"]
+    S2 --> G["Write-Time Admission Gate\n(per-tier quality bar + combined_weight)"]
+    G --> EV["PR Session Shaping\n(ASSISTANT=diff, USER=maintainer + review_tag)"]
+    EV --> AC["AgentCore Memory\n(standards + preferences, Sonnet 4.6)"]
+    AC --> Q["Downstream PR Reviewer\n(Stage A domain -> Stage B diff -> Waivers)"]
 ```
 
-**Ingestion rules:**
-- **Who gets in:** Non-bot contributors in 3 discrete buckets: **`senior` (`1.00`)** from `trust.senior_engineers`, **`high_volume` (`0.78`)** for active org/collab reviewers (`≥50` merges or `≥100` reviews), and **`team` (`0.65`)** for the rest of active org members (`≥3` merges, `≥5` reviews, or `≥10` commits). PR self-comments are never standalone units—only kept as reply context inside a trusted reviewer's thread.
-- **What gets dropped:** Draft PRs, empty/LGTM/emoji approvals, slash/bot commands, comments repeated verbatim across ≥3 PRs, and—when Stage-2 Decider is off—pure ```` ```suggestion ```` blocks/code dumps/AI templates. With Stage-2 Decider on, terse comments pass Stage 1 and are kept/dropped by calibrated Decider probabilities (`generalizable`, `handwritten`, `ephemeral_noise`).
-- **Weighting & write-time admission gate:** `combined_weight = author_weight × handwritten_score × boosts` (`CHANGES_REQUESTED`, inline diff, `CODEOWNER` path match, multi-turn thread, mild recency decay). Author tier controls **what earns a seat in memory** via a per-tier quality bar (`senior >= 0.67` ~top 80%, `high_volume >= 0.72` ~top half, `team >= 0.79` ~top third), plus `min_weight` (`0.30`)—so senior feedback naturally dominates plain retrieval without read-time weight hacks.
-- **Event shaping & idempotency:** Grouped per PR (`actorId = repo:<owner>/<repo>`, `sessionId = pr-<N>`, capped at `15` units/PR and chunked at `18k` chars). Each turn pairs `ASSISTANT` (PR diff context) with `USER` (trusted maintainer comment + `[REVIEW_METADATA ...]` weight header) and uses a deterministic `clientToken` so re-runs don't duplicate events.
-- **Memory extraction:** AgentCore's custom prompts weight `senior` / high `COMBINED_WEIGHT` feedback as authoritative, supersede older conflicting rules using `PR_DATE`, and tag records with `combined_weight`, `trust_tier`, `enforcement`, `review_area`, and `sdk_language`.
+### 1. Ingestion & Curation Rules
 
-## Downstream Access Patterns
+- **Contributor trust ([trust.py](src/pr_review_extractor/trust.py)):** Drops bots (`*[bot]`, `*-bot`, `*-agent`, `^agent-*`, `exclude_users`) and outsiders; assigns 3 discrete buckets:
+  - **`senior` (`1.00`)** — explicit `trust.senior_engineers` list.
+  - **`high_volume` (`0.78`)** — active org/collaborator/CODEOWNER reviewers (`>=50` merges or `>=100` reviews).
+  - **`team` (`0.65`)** — other active org members (`>=3` merges, `>=5` reviews, or `>=10` commits).
+- **Stage 1 ($0 pre-filter, [weighting.py](src/pr_review_extractor/weighting.py)):** Drops draft PRs, PR self-comments (kept only as reply context inside a trusted reviewer's thread), LGTM/emoji approvals, slash/bot commands, comments repeated across `>=3` PRs, commit-status replies (`"Done/Inlined/Renamed ... in <sha>"`), and AI-ghostwritten templates (`<!-- ops-week-review -->`, `prepared/written by an AI agent`, `on behalf of @`, `[<user>-ai]`, `Agent Review Recommendation`, `**Assessment**: Request Changes`).
+- **Stage 2 (Decider classifier, [decider.py](src/pr_review_extractor/decider.py)):** Evaluates the **full curated thread** (so debates include their final resolution) on 4 calibrated axes (`is_generalizable`, `is_handwritten_judgment`, `substance_level`, `knowledge_category`). Rejects ephemeral PR chatter, git/branch housekeeping (`rebase onto main`, PR description test counts), and unmarked AI-ghostwritten reviews. Caches decisions locally per provider with 100-item checkpoints.
+- **Weighting & write-time admission gate ([config.py](src/pr_review_extractor/config.py), [weighting.py](src/pr_review_extractor/weighting.py)):**
+  - `combined_weight = min(1.0, author_weight × quality_score × context_boosts × recency_decay)` where `quality_score = 0.75 × decider + 0.25 × heuristic`, `context_boosts` cover `CHANGES_REQUESTED` (`1.20`), `CODEOWNER` match (`1.15`), inline diff (`1.10`), multi-turn thread (`1.08`), and `recency_decay` decays gently toward `0.70` (540-day half-life).
+  - **Why gating happens at write time, not read time:** AgentCore Memory's `retrieve_memory_records` ranks by vector similarity + hard metadata filters (no native numeric score-boosting). Instead of bolting read-time float math onto callers, a **per-tier quality gate** (`senior >= 0.67` ~top 80%, `high_volume >= 0.72` ~top half, `team >= 0.79` ~top third, plus `min_weight >= 0.30`) controls what earns a seat—keeping the memory compact and senior-heavy so plain native retrieval naturally favors senior guidance.
+- **Event shaping & deterministic PR tags ([ingestor.py](src/pr_review_extractor/ingestor.py)):**
+  - Grouped per PR (`actorId = repo:<owner>/<repo>`, `sessionId = pr-<N>`, capped at `15` units/PR, chunked at `18k` chars, deterministic UUIDv5 `clientToken` for idempotency).
+  - Role mapping: **`ASSISTANT`** = PR diff context (+ PR author replies); **`USER`** = trusted maintainer feedback annotated with `PR_DATE`, `REVIEW_TAG`, `DETECTED_LANGUAGES`, `TRUST_TIER`, and weights (so `userPreferenceOverride` natively models maintainer preferences).
+  - `memory.priority_labels` maps GitHub PR labels (e.g. `api/needs-review`, `api/review-complete`, `breaking change` → `api-bar-raiser`; else `standard`) onto `CreateEvent.metadata["review_tag"]` for deterministic propagation.
 
-Built backwards from how an AI code reviewer uses past learnings on a new PR (see [docs/DESIGN_LOG.md](file:///Users/okapl/workplace/pr-review-extractor/docs/DESIGN_LOG.md) for empirical benchmarks and decision rationale):
+### 2. AgentCore Memory Layout & Taxonomy ([memory_config.py](src/pr_review_extractor/memory_config.py))
 
-- **Top-rules playbook** *(Qodo Rule Miner / `best_practices.md`)* — Pull the top N highest-conviction rules via `list_memory_records` (`playbook --language <lang> --enforcement blocking`), where senior rules naturally fill the top slots.
-- **Change-specific retrieval** *(CodeRabbit / Strands agent tool)* — Plain native `retrieve_memory_records` (`query --language <lang>`, defaults to atomic `standards`) for what the raised diff touches, returning language-specific + cross-SDK rules with zero bleed from other SDKs.
-- **Post-review judge** *(Qodo Judge / Greptile)* — Check draft review comments against explicit `[WAIVER]` rules (`--enforcement review_waiver`) to suppress known false-positive nits before posting.
+Powered by `global.anthropic.claude-sonnet-4-6` using `customMemoryStrategy`:
 
-## Quickstart
+| Strategy | Namespace | Purpose |
+| :--- | :--- | :--- |
+| `pr_review_standards` (`semanticOverride`) | `/review-knowledge/{actorId}/standards/` | Compact atomic `[RULE]` technical invariants, API contracts, bug/concurrency rules, cross-SDK parity. |
+| `maintainer_preferences` (`userPreferenceOverride`) | `/review-knowledge/{actorId}/preferences/` | Strictly soft PR-workflow/style `[PREFER]` + explicit reviewer `[WAIVER]` exceptions (skips technical rules to avoid cross-strategy duplication). |
+| `pr_review_episodes` (`episodicOverride`, opt-in) | `/review-knowledge/{actorId}/episodes/{sessionId}/` | Disabled by default (`enable_episodic_strategy: false`) to avoid per-PR episode bloat. |
+
+- **Consolidation rules:** Strictly one narrow topic per record (no broad umbrella/grab-bag merges across unrelated subsystems). On contradiction, supersede the losing rule: newer `PR_DATE` wins unless overriding an older `senior` rule, which requires a newer `senior`/`high_volume` decision or explicit reversal.
+- **Indexed metadata (`indexedKeys` + `memoryRecordSchema`):**
+  - `repo` (`STRING`, `STRICTLY_CONSISTENT`) — repository identifier.
+  - `review_tag` (`STRING`, `STRICTLY_CONSISTENT`) — deterministic tag from `priority_labels` (e.g., `api-bar-raiser` vs `standard`).
+  - `review_area` (`STRINGLIST`, max 3) — 6 orthogonal domains: `correctness`, `design-api`, `security-reliability`, `performance`, `testing`, `maintainability` *(grounded in Google Eng-Practices, Bacchelli & Bird ICSE 2013, CodeRabbit, Qodo, Greptile)*.
+  - `enforcement` (`STRING`) — `blocking` (`[RULE]`), `advisory` (`[PREFER]`), or `review_waiver` (`[WAIVER]`, strictly things reviewers should NOT flag—never coding prohibitions).
+  - `sdk_language` (`STRINGLIST`) — language-specific rules tag ONLY their language (`["rust"]`); general/cross-SDK rules tag ALL `repo_languages` (`["python", "typescript", "rust"]`) so a single `CONTAINS` filter gives language-relevant + cross-SDK hits with zero polyglot bleed.
+  - `trust_tier` (`senior | high_volume | team`), `author_weight`, `handwritten_weight`, `combined_weight` (`NUMBER`).
+
+---
+
+## Consumer Query Contract (Downstream PR Review Agent)
+
+Working backwards from a new PR diff, callers do **plain native `retrieve_memory_records`** (no `trust_tier` or custom weight-boosting math required):
+
+1. **Stage A — Domain/subsystem lookup (`standards`):**
+   - Synthesize 1 concise phrase (8–18 words) describing the subsystem and behavior being changed. **Do NOT include generic meta-words** like *"engineering principles"*, *"architecture invariants"*, or *"cross-SDK consistency"* (those cause broad design rules to false-match unrelated PRs).
+   - Filter: `namespace = /review-knowledge/repo:<owner>/<repo>/standards/`, `sdk_language CONTAINS <pr_lang>`, `min_score >= 0.45`, `topK = 5`.
+2. **Stage B — Diff-specific pitfalls (`standards`):**
+   - Synthesize 1–2 concise queries targeting concrete symbols, concurrency/cancellation/error paths, or schema/wire-format edge cases in the diff.
+   - Filter: same `standards` namespace + `sdk_language CONTAINS <pr_lang>`, `min_score >= 0.45`, deduped by `memoryRecordId`.
+3. **API Bar Raiser branch (when the PR carries `api/needs-review` or modifies public API):**
+   - Run an additional `standards` lookup with **`review_tag EQUALS_TO "api-bar-raiser"`** (+ `sdk_language`) to pull exclusively past API Bar Raiser rulings without mixing in internal refactor rules.
+4. **Call 3 — Post-review Judge (`preferences` waivers):**
+   - Before posting draft comments, query `namespace = .../preferences/` with `enforcement EQUALS_TO "review_waiver"`, `sdk_language CONTAINS <pr_lang>`, `min_score >= 0.42` to suppress known intentional tradeoffs and anti-nitpick exceptions.
+
+*(Note: Keep any small static ~15–25 rule repo-wide checklist in a versioned `REVIEW_GUIDELINES.md` rather than dumping `list_memory_records`—AC Memory is optimized for targeted semantic retrieval, not global corpus ranking.)*
+
+---
+
+## Quickstart & CLI Reference
 
 ```bash
 uv sync --extra dev
@@ -48,65 +92,40 @@ uv run pr-review-extractor setup-memory -c configs/harness-sdk.yaml --role-arn <
 uv run pr-review-extractor ingest       -c configs/harness-sdk.yaml --memory-id <MEMORY_ID>
 ```
 
-Or run end-to-end: `uv run pr-review-extractor run -c configs/harness-sdk.yaml --role-arn <EXECUTION_ROLE_ARN>`.
-
----
-
-## Reference Details
-
-### Stage-2 Decider Providers (Bedrock Haiku 4.5 vs. SageMaker Strands Decider v2)
-
-Heuristics drop obvious noise for $0 (bots, untrusted authors, LGTM/commands, repeated macros); Stage 2 catches terse high-value comments and rejects verbose PR trivia (results are cached locally).
+### Full End-to-End One-Shot Run
 
 ```bash
-# Default: serverless Bedrock Claude Haiku 4.5 (0s cold start, pennies per 1,000 PRs)
-uv run pr-review-extractor score -c configs/harness-sdk.yaml
+# Default (Bedrock Claude Haiku 4.5 Stage-2, 0s cold start)
+uv run pr-review-extractor run -c configs/harness-sdk.yaml --role-arn <MEMORY_ROLE_ARN>
 
-# Heuristics-only (offline, no AWS calls)
-uv run pr-review-extractor score -c configs/harness-sdk.yaml --no-decider
-
-# Optional: SageMaker Strands Decider v2 (existing endpoint or ephemeral JumpStart)
-uv run pr-review-extractor score -c configs/harness-sdk.yaml --decider-endpoint <ENDPOINT_NAME>
+# Production pass with ephemeral SageMaker Strands Decider v2 (auto-deletes endpoint on exit)
 uv sync --extra sagemaker
-uv run pr-review-extractor score -c configs/harness-sdk.yaml \
-  --ephemeral-decider --sagemaker-role-arn <SAGEMAKER_ROLE_ARN>
-uv run pr-review-extractor decider-cleanup --endpoint <ENDPOINT_NAME> --region us-east-1
+uv run pr-review-extractor run -c configs/harness-sdk.yaml \
+  --role-arn <MEMORY_ROLE_ARN> \
+  --ephemeral-decider --decider-region us-west-2 \
+  --sagemaker-role-arn <SAGEMAKER_ROLE_ARN>
 ```
 
-### Reading Back from AgentCore Memory
+### Querying AgentCore Memory via CLI
 
 ```bash
-# Call 1: top high-conviction playbook for a Python PR (ranked by combined_weight DESC)
-uv run pr-review-extractor playbook -c configs/harness-sdk.yaml --memory-id <ID> --language python --enforcement blocking --max-records 25
+# Stage A/B: change-specific lookup filtered to TypeScript (+ cross-SDK rules)
+uv run pr-review-extractor query "AbortController cancellation in direct tool call generator" \
+  -c configs/harness-sdk.yaml --memory-id <ID> --language typescript --min-score 0.45
 
-# Call 2: change-specific lookup filtered to TypeScript (+ cross-SDK rules; defaults to atomic standards)
-uv run pr-review-extractor query "streaming cancellation" -c configs/harness-sdk.yaml --memory-id <ID> --language typescript --min-score 0.45
+# API Bar Raiser branch: past API-BR rulings only
+uv run pr-review-extractor query "public AgentResult structured output typing" \
+  -c configs/harness-sdk.yaml --memory-id <ID> --language python --review-tag api-bar-raiser --min-score 0.45
 
-# Call 3: judge check against explicit reviewer waivers
-uv run pr-review-extractor query "abstract helper into base class" -c configs/harness-sdk.yaml --memory-id <ID> --strategy preferences --enforcement review_waiver --language python
+# Call 3: post-review judge waiver check
+uv run pr-review-extractor query "abstract helper into base class" \
+  -c configs/harness-sdk.yaml --memory-id <ID> --strategy preferences --enforcement review_waiver --language python --min-score 0.42
 ```
 
-### AgentCore Memory Layout & Taxonomy
+### Other Commands, Docs & Tests
 
-- **Strategies (`customMemoryStrategy`):**
-  - `pr_review_standards` (`semanticOverride`) → `/review-knowledge/{actorId}/standards/`
-  - `maintainer_preferences` (`userPreferenceOverride`, maintainer mapped to `USER`) → `/review-knowledge/{actorId}/preferences/`
-  - `pr_review_episodes` (`episodicOverride`, opt-in via `enable_episodic_strategy: true`) → `/review-knowledge/{actorId}/episodes/{sessionId}/` + `/reflections/`
-- **Indexed metadata (`indexedKeys`):** `combined_weight`, `author_weight`, `handwritten_weight`, `trust_tier`, `enforcement`, `review_area`, `sdk_language`, `repo`.
-- **Why this taxonomy (`review_area` × `enforcement` × `sdk_language`):**
-  - **`review_area` (6 orthogonal buckets):** `correctness`, `design-api`, `security-reliability`, `performance`, `testing`, `maintainability`. Adapted from **CodeRabbit**, **Qodo**, **Google Engineering Practices**, and **Bacchelli & Bird (ICSE 2013)**.
-  - **`enforcement` (`blocking` | `advisory` | `review_waiver`):** Separates *what area* from *how strict*, following **Google's** *Blocking vs. Nit* triage, **Greptile's** severity & noise suppression, and **Qodo's** post-review judge pattern.
-  - **`sdk_language` (`STRINGLIST`):** Language-specific rules tag only their language; general/cross-SDK rules tag all `repo_languages` so a single `CONTAINS` filter returns language-relevant + cross-SDK rules with zero polyglot bleed.
-  - **References:** [Design Log](docs/DESIGN_LOG.md) · [Google Code Reviewer's Guide](https://google.github.io/eng-practices/review/reviewer/looking-for.html) · [Bacchelli & Bird (ICSE 2013)](https://www.microsoft.com/en-us/research/publication/expectations-outcomes-and-challenges-of-modern-code-review/) · [CodeRabbit](https://docs.coderabbit.ai/reference/review-commands) · [Qodo Merge](https://qodo-merge-docs.qodo.ai/) · [Greptile](https://www.greptile.com/docs/code-review-bot/configuration)
+- **Stage-2 overrides:** `--no-decider` (offline heuristics), `--decider-provider bedrock|sagemaker`, `--decider-endpoint <NAME>`, `decider-cleanup --endpoint <NAME> --region <REGION>`.
 - **IAM policy template:** `uv run pr-review-extractor iam-policy -c configs/harness-sdk.yaml --account-id <ACCOUNT_ID>`.
-
-### Trust & Weighting Signals
-
-- **Author trust (`trust.py`):** drops bots/AI reviewers and assigns 3 discrete buckets: `senior` (`1.00`, configured in `trust.senior_engineers`), `high_volume` (`0.78`), and `team` (`0.65`), plus optional per-user overrides under `trust.users`.
-- **Hand-written score (`weighting.py`):** scores human prose depth, rationale keywords, and inline code refs; penalizes pure ```` ```suggestion ```` blocks, code dumps, AI templates, and cross-PR repeated macros.
-- **Combined weight:** `author_weight × handwritten_score` × context boosts (`CHANGES_REQUESTED`, inline diff thread, `CODEOWNER` file match, multi-turn thread, recency decay).
-
-### Other Repos & Tests
-
-- Copy `configs/generic-example.yaml` (or pass `--repo owner/repo`).
-- Tests & lint: `uv run pytest && uv run ruff check src tests`.
+- **Empirical benchmarks & decision log:** See [docs/DESIGN_LOG.md](docs/DESIGN_LOG.md) for all experiment runs, corpus metrics, SageMaker capacity notes, and design justifications.
+- **Taxonomy references:** [Google Code Reviewer's Guide](https://google.github.io/eng-practices/review/reviewer/looking-for.html) · [Bacchelli & Bird (ICSE 2013)](https://www.microsoft.com/en-us/research/publication/expectations-outcomes-and-challenges-of-modern-code-review/) · [CodeRabbit](https://docs.coderabbit.ai/reference/review-commands) · [Qodo Merge](https://qodo-merge-docs.qodo.ai/) · [Greptile](https://www.greptile.com/docs/code-review-bot/configuration).
+- **Tests & lint:** `uv run pytest && uv run ruff check src tests`.
