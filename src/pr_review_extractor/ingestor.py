@@ -418,8 +418,37 @@ class AgentCoreReviewIngestor:
             )
             if delay > 0 and idx + 1 < len(events):
                 time.sleep(delay)
+            wave = self.config.ingestion.wave_size
+            if wave and (idx + 1) % wave == 0 and idx + 1 < len(events):
+                logger.info("wave %d sent (%d/%d events); waiting for extraction", (idx + 1) // wave, idx + 1, len(events))
+                self.wait_for_extraction()
 
         return results
+
+    def _record_snapshot(self) -> frozenset[str]:
+        """IDs of all records in both namespaces. A merge replaces a record with a new ID, so IDs (not counts)."""
+        ids: set[str] = set()
+        for strategy in ("standards", "preferences"):
+            for rec in _list_all_records(self._client, self.memory_id, self._resolve_namespace(strategy)):
+                ids.add(str(rec.get("memoryRecordId")))
+        return frozenset(ids)
+
+    def wait_for_extraction(self, *, sleep: Any = time.sleep, clock: Any = time.monotonic) -> bool:
+        """Block until extraction/consolidation settles: min wait, then N unchanged snapshots. False on timeout."""
+        ing = self.config.ingestion
+        start = clock()
+        sleep(ing.wave_min_wait_seconds)
+        prev = self._record_snapshot()
+        stable = 0
+        while clock() - start < ing.wave_max_wait_seconds:
+            sleep(ing.wave_poll_seconds)
+            cur = self._record_snapshot()
+            stable = stable + 1 if cur == prev else 0
+            if stable >= ing.wave_stable_polls:
+                return True
+            prev = cur
+        logger.warning("extraction did not settle within %.0fs; continuing", ing.wave_max_wait_seconds)
+        return False
 
     def _build_metadata_filters(
         self,

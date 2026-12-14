@@ -251,3 +251,42 @@ def test_bot_threads_ask_pushback_question_and_reject_confirmations() -> None:
 
     assert client._state_hash(plain_state) == hashlib.sha256(plain_state.encode()).hexdigest()[:32]
     assert parse_decider_response({"answers": {}}, DeciderConfig()).pushback_prob is None
+
+
+def test_wave_ingestion_waits_between_waves() -> None:
+    from pr_review_extractor.config import ExtractorConfig
+    from pr_review_extractor.ingestor import AgentCoreReviewIngestor
+    from pr_review_extractor.models import PreparedMemoryEvent
+
+    calls: list[str] = []
+
+    class Fake:
+        def create_event(self, **kw):  # noqa: ANN001, ANN003, ANN201
+            calls.append("event")
+            return {"event": {"eventId": "e"}}
+
+    cfg = ExtractorConfig(repo="o/r", ingestion={"wave_size": 2, "rate_limit_delay_seconds": 0})
+    ing = AgentCoreReviewIngestor(cfg, memory_id="m-AbCdEf1234", data_client=Fake())
+    ing.wait_for_extraction = lambda: calls.append("wait")  # type: ignore[method-assign]
+    ev = PreparedMemoryEvent(pr_number=1, pr_title="t", actor_id="a", session_id="s", event_timestamp=datetime(2026, 1, 1, tzinfo=UTC),
+                             max_combined_weight=0.5, avg_combined_weight=0.5, unit_ids=["u"], payload=[], metadata={})
+    ing.ingest_events([ev] * 5)
+    assert calls == ["event", "event", "wait", "event", "event", "wait", "event"]  # no wait after the last wave
+
+
+def test_wait_for_extraction_needs_stable_ids() -> None:
+    from pr_review_extractor.config import ExtractorConfig
+    from pr_review_extractor.ingestor import AgentCoreReviewIngestor
+
+    snaps = iter([{"a"}, {"a", "b"}, {"a", "c"}, {"a", "c"}, {"a", "c"}])  # a merge swaps b->c at equal count
+
+    class Fake:
+        def list_memory_records(self, **kw):  # noqa: ANN003, ANN201
+            ids = next(snaps) if "standards" in kw["namespace"] else set()
+            return {"memoryRecordSummaries": [{"memoryRecordId": i} for i in ids]}
+
+    cfg = ExtractorConfig(repo="o/r", ingestion={"wave_min_wait_seconds": 0, "wave_poll_seconds": 1, "wave_stable_polls": 2})
+    ing = AgentCoreReviewIngestor(cfg, memory_id="m-AbCdEf1234", data_client=Fake())
+    t = [0.0]
+    assert ing.wait_for_extraction(sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0]) is True
+    assert next(snaps, None) is None  # consumed all 5 snapshots: settled only after {"a","c"} held twice

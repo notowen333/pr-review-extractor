@@ -216,6 +216,20 @@ class IngestionConfig(BaseModel):
     max_event_chars: int = Field(default=18000, ge=2000, le=100000)
     actor_id_override: str | None = None
     rate_limit_delay_seconds: float = Field(default=0.2, ge=0.0, le=30.0)
+    wave_size: int = Field(
+        default=50,
+        ge=0,
+        description=(
+            "Events per chronological wave; 0 sends everything at once. AgentCore extracts events in "
+            "parallel, and rules extracted concurrently never consolidate with each other (verified with a "
+            "probe: a near-duplicate sent after its twin settled was merged, two sent together were not). "
+            "Waiting for each wave to settle lets later decisions merge into earlier ones."
+        ),
+    )
+    wave_min_wait_seconds: float = Field(default=90.0, ge=0.0, description="Extraction took ~60-90s to appear.")
+    wave_poll_seconds: float = Field(default=30.0, gt=0.0)
+    wave_stable_polls: int = Field(default=2, ge=1, description="Unchanged record-ID snapshots needed to call a wave settled.")
+    wave_max_wait_seconds: float = Field(default=900.0, gt=0.0)
 
 
 class ExtractorConfig(BaseModel):
