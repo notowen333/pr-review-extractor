@@ -43,7 +43,7 @@ For a new PR diff:
 - **API changes:** add `review_tag = api-bar-raiser` to pull past API Bar Raiser rulings.
 - **Before posting:** check drafts against `preferences` with `enforcement = review_waiver`.
 
-Use `min_score ≈ 0.45`. Keep a small static checklist in a versioned `REVIEW_GUIDELINES.md`; `playbook --general` drafts one from memory.
+Take the top 5 per query with no `min_score` floor: scores barely separate useful rules from noise, and a 0.45 floor cut PRs getting a useful rule from 75% to 12% in the backtest. Keep a small static checklist in a versioned `REVIEW_GUIDELINES.md`; `playbook --general` drafts one from memory.
 
 ## Quickstart
 

@@ -16,6 +16,7 @@ from pr_review_extractor.backtest import (
     Judge,
     dump,
     render_markdown,
+    run_applicability,
     run_backtest,
     split_report,
 )
@@ -529,12 +530,47 @@ def backtest_cmd(
         top_k=top_k,
         min_score=min_score,
     )
+    # Not Path.with_suffix: the dotted stem would be treated as the suffix and replaced.
     stem = Path(cfg.scrape.cache_dir) / f"{cfg.repo.replace('/', '__')}.backtest-{cutoff}"
-    stem.with_suffix(".json").write_text(dump(summary), encoding="utf-8")
+    Path(f"{stem}.json").write_text(dump(summary), encoding="utf-8")
     md = render_markdown(summary, cutoff=cutoff, memory_id=memory_id)
-    stem.with_suffix(".md").write_text(md, encoding="utf-8")
+    Path(f"{stem}.md").write_text(md, encoding="utf-8")
     console.print(md)
     console.print(f"\nSaved: {stem}.json / .md")
+
+
+@app.command("backtest-context")
+def backtest_context_cmd(
+    config: Annotated[Path, typer.Option("--config", "-c", help="Path to YAML config file.")],
+    cutoff: Annotated[str, typer.Option("--cutoff", help="Same ISO date used for the backtest.")],
+    scraped_path: Annotated[Path, typer.Option("--scraped", help="Scraped corpus JSON (PR bodies, file lists).")],
+    input_path: Annotated[Path | None, typer.Option("--input", "-i", help="Full scored report JSON.")] = None,
+    judge_model: Annotated[str, typer.Option("--judge-model", help="Bedrock model for the offline judge.")] = DEFAULT_JUDGE_MODEL,
+) -> None:
+    """Label each rule a backtest retrieved as applies/topical/irrelevant to its PR (useful-context rate)."""
+    cfg = _load_cfg(config)
+    stem = Path(cfg.scrape.cache_dir) / f"{cfg.repo.replace('/', '__')}.backtest-{cutoff}"
+    summary = json.loads(Path(f"{stem}.json").read_text(encoding="utf-8"))
+    src = input_path or _default_report_path(cfg)
+    report = ScoringReport.model_validate_json(src.read_text(encoding="utf-8"))
+    _, test = split_report(report, _parse_cutoff(cutoff))
+    prs = {p["number"]: p for p in json.loads(scraped_path.read_text(encoding="utf-8"))["pull_requests"]}
+    out = run_applicability(summary, test, prs, judge=Judge(judge_model, region=cfg.memory.region))
+    Path(f"{stem}.context.json").write_text(dump(out), encoding="utf-8")
+    table = Table(title="Useful context per PR (rules that apply to the change)")
+    for col in ("min_score", "rules/PR", "applicable/PR", "% applicable", "% topical", "% PRs with >=1"):
+        table.add_column(col, justify="right")
+    for row in out["context"]:
+        table.add_row(
+            f"{row['min_score']:.2f}",
+            str(row["rules_per_pr"]),
+            str(row["applicable_per_pr"]),
+            f"{row['applicable_pct']}%",
+            f"{row['topical_pct']}%",
+            f"{row['prs_with_applicable_pct']}%",
+        )
+    console.print(table)
+    console.print(f"Saved: {stem}.context.json")
 
 
 def _parse_cutoff(value: str) -> datetime:
