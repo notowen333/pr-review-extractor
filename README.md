@@ -61,6 +61,8 @@ uv run pr-review-extractor ingest       -c configs/harness-sdk.yaml --dry-run
 # Provision, ingest, dedup
 uv run pr-review-extractor setup-memory -c configs/harness-sdk.yaml --role-arn <EXECUTION_ROLE_ARN>
 uv run pr-review-extractor ingest       -c configs/harness-sdk.yaml --memory-id <MEMORY_ID>
+# Rebuild in place, same memory ID (deletes only this repo's records + events, then re-ingests)
+uv run pr-review-extractor ingest       -c configs/harness-sdk.yaml --memory-id <MEMORY_ID> --replace
 # ...or add our strategies to a memory you already have (UpdateMemory; idempotent, add --dry-run to preview)
 uv run pr-review-extractor setup-memory -c configs/harness-sdk.yaml --attach-to <EXISTING_MEMORY_ID> --role-arn <EXECUTION_ROLE_ARN>
 uv run pr-review-extractor dedup        -c configs/harness-sdk.yaml --memory-id <MEMORY_ID> --apply

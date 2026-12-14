@@ -338,3 +338,51 @@ def test_attach_refuses_namespace_collision_and_role_mismatch() -> None:
     )
     with pytest.raises(ValueError, match="execution role"):
         prov.build_attach_payload(mem["id"])
+
+
+class FakePurgeClient(FakeDataClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.deleted_records: list[str] = []
+        self.deleted_events: list[tuple[str, str, str]] = []
+
+    def list_memory_records(self, **kwargs: Any) -> dict[str, Any]:
+        ns = kwargs["namespace"]
+        return {"memoryRecordSummaries": [{"memoryRecordId": f"{ns}rec"}]}
+
+    def batch_delete_memory_records(self, **kwargs: Any) -> dict[str, Any]:
+        self.deleted_records += [r["memoryRecordId"] for r in kwargs["records"]]
+        return {"successfulRecords": kwargs["records"], "failedRecords": []}
+
+    def list_sessions(self, **kwargs: Any) -> dict[str, Any]:
+        return {"sessionSummaries": [{"sessionId": "pr-1"}, {"sessionId": "pr-2"}]}
+
+    def list_events(self, **kwargs: Any) -> dict[str, Any]:
+        return {"events": [{"eventId": f"{kwargs['sessionId']}-ev"}]}
+
+    def delete_event(self, **kwargs: Any) -> dict[str, Any]:
+        self.deleted_events.append((kwargs["actorId"], kwargs["sessionId"], kwargs["eventId"]))
+        return {"eventId": kwargs["eventId"]}
+
+
+def test_replace_purges_only_own_namespaces_and_salts_tokens() -> None:
+    cfg = ExtractorConfig(repo="strands-agents/harness-SDK")
+    fake = FakePurgeClient()
+    ing = AgentCoreReviewIngestor(cfg, memory_id="mem-1", data_client=fake, token_salt="run2")
+    counts = ing.purge_own_data()
+    actor = cfg.resolved_actor_id()
+    assert counts == {"records": 2, "events": 2}
+    assert all(f"/{actor}/" in r for r in fake.deleted_records)
+    assert {a for a, _, _ in fake.deleted_events} == {actor}
+
+    plain = AgentCoreReviewIngestor(cfg, memory_id="mem-1", data_client=fake)
+    model = botocore.session.get_session().get_service_model("bedrock-agentcore")
+    mem, rec = "memory_name-AbCdEf1234", "mem-" + "a" * 40
+    for op, params in [
+        ("BatchDeleteMemoryRecords", {"memoryId": mem, "records": [{"memoryRecordId": rec}]}),
+        ("DeleteEvent", {"memoryId": mem, "actorId": actor, "sessionId": "pr-1", "eventId": "0000001-abc"}),
+    ]:
+        report = ParamValidator().validate(params, model.operation_model(op).input_shape)
+        assert not report.has_errors(), report.generate_report()
+    ev = type("E", (), {"actor_id": actor, "session_id": "s", "unit_ids": ["u1"]})()
+    assert ing._idempotency_token(ev) != plain._idempotency_token(ev)

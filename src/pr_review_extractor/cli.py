@@ -358,6 +358,8 @@ def ingest_cmd(
     memory_id: Annotated[str | None, typer.Option("--memory-id", help="Target AgentCore Memory ID.")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Prepare & export events without calling AWS.")] = False,
     export_events: Annotated[Path | None, typer.Option("--export-events", help="Save prepared CreateEvent payloads to JSON.")] = None,
+    replace: Annotated[bool, typer.Option("--replace", help="Rebuild in place: delete this repo's records and events in the memory, then re-ingest (memory ID unchanged).")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the --replace confirmation.")] = False,
 ) -> None:
     """Ingest weighted historical PR review sessions into Bedrock AgentCore Memory."""
     cfg = _load_cfg(config, repo=repo, region=region)
@@ -392,7 +394,20 @@ def ingest_cmd(
             )
         resolved_memory_id = str(existing["id"])
 
-    ingestor = AgentCoreReviewIngestor(cfg, memory_id=resolved_memory_id)
+    if replace:
+        actor = cfg.resolved_actor_id()
+        if not yes:
+            typer.confirm(
+                f"Delete all records and events for actorId={actor} in {resolved_memory_id} and re-ingest?",
+                abort=True,
+            )
+        ingestor = AgentCoreReviewIngestor(
+            cfg, memory_id=resolved_memory_id, token_salt=datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+        )
+        purged = ingestor.purge_own_data()
+        console.print(f"Purged {purged['records']} record(s) and {purged['events']} event(s) for actorId={actor}.")
+    else:
+        ingestor = AgentCoreReviewIngestor(cfg, memory_id=resolved_memory_id)
     results = ingestor.ingest_events(events, dry_run=False)
     console.print(
         f"[bold green]Ingested {len(results)} historical PR review event(s)[/bold green] "

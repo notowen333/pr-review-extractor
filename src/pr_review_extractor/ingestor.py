@@ -356,9 +356,13 @@ class AgentCoreReviewIngestor:
         config: ExtractorConfig,
         memory_id: str,
         data_client: Any | None = None,
+        token_salt: str = "",
     ) -> None:
         self.config = config
         self.memory_id = memory_id
+        # A fresh salt gives every event a new clientToken, so a re-ingest into the same memory is not
+        # deduplicated against the previous run's events.
+        self.token_salt = token_salt
         self._client = data_client or boto3.client(
             "bedrock-agentcore",
             region_name=config.memory.region,
@@ -366,6 +370,8 @@ class AgentCoreReviewIngestor:
 
     def _idempotency_token(self, event: PreparedMemoryEvent) -> str:
         key = f"{self.memory_id}|{event.actor_id}|{event.session_id}|{','.join(event.unit_ids)}"
+        if self.token_salt:
+            key = f"{key}|{self.token_salt}"
         return str(uuid.uuid5(UUID_NAMESPACE, key))
 
     def build_create_event_kwargs(self, event: PreparedMemoryEvent) -> dict[str, Any]:
@@ -424,6 +430,41 @@ class AgentCoreReviewIngestor:
                 self.wait_for_extraction()
 
         return results
+
+    def purge_own_data(self) -> dict[str, int]:
+        """Delete this repo's records and events from the memory, leaving the memory itself in place.
+
+        Scoped to our actorId: only our standards/preferences namespaces and our sessions are
+        touched, so other tenants of a shared (attached) memory are unaffected.
+        """
+        counts = {"records": 0, "events": 0}
+        for strategy in ("standards", "preferences"):
+            namespace = self._resolve_namespace(strategy)
+            ids = [r["memoryRecordId"] for r in _list_all_records(self._client, self.memory_id, namespace)]
+            for start in range(0, len(ids), 100):
+                self._client.batch_delete_memory_records(
+                    memoryId=self.memory_id,
+                    records=[{"memoryRecordId": i} for i in ids[start : start + 100]],
+                )
+            counts["records"] += len(ids)
+        actor_id = self.config.resolved_actor_id()
+        for session_id in _paginate(
+            self._client.list_sessions, "sessionSummaries", memoryId=self.memory_id, actorId=actor_id
+        ):
+            sid = session_id["sessionId"]
+            for ev in _paginate(
+                self._client.list_events,
+                "events",
+                memoryId=self.memory_id,
+                actorId=actor_id,
+                sessionId=sid,
+                includePayloads=False,
+            ):
+                self._client.delete_event(
+                    memoryId=self.memory_id, actorId=actor_id, sessionId=sid, eventId=ev["eventId"]
+                )
+                counts["events"] += 1
+        return counts
 
     def _record_snapshot(self) -> frozenset[str]:
         """IDs of all records in both namespaces. A merge replaces a record with a new ID, so IDs (not counts)."""
@@ -703,6 +744,17 @@ def find_duplicate_clusters(
             }
         )
     return clusters
+
+
+def _paginate(fn: Any, key: str, **kwargs: Any) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    token: str | None = None
+    while True:
+        resp = fn(**kwargs, maxResults=100, **({"nextToken": token} if token else {}))
+        items.extend(resp.get(key) or [])
+        token = resp.get("nextToken")
+        if not token:
+            return items
 
 
 def _list_all_records(client: Any, memory_id: str, namespace: str) -> list[dict[str, Any]]:
